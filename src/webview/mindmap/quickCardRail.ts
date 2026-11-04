@@ -30,7 +30,9 @@
  * - 选中卡片后拖动 = 拖进画布变节点（拖动中画布按拖普通节点的规则
  *   预览落点：压在节点上 = 子节点，落在旁边 = 兄弟）；在侧边栏里上下拖
  *   = 调整卡片顺序；
- *   导图节点拖到侧边 = 变卡片，落点决定插到第几张（有指示线）；
+ *   导图节点拖到侧边 = 变卡片，落点决定插到第几张（有指示线）。
+ *   投放区只算卡片**实际可见**的像素（收起态 = 贴着右边界的 4px 色带，
+ *   展开态 = 整张卡片），不是整列；否则在画布右侧拖节点会被误判；
  * - Ctrl/Cmd + C/X/V = 复制 / 剪切当前卡片、在它下面粘贴一张新卡片；
  * - 拖动卡片左边界 = 调全局卡片宽度（松手才落盘到设置）；
  * - 右键卡片：收起（取消选中） / 删除；
@@ -156,6 +158,18 @@ const CARD_DRAG_THRESHOLD = 4;
 
 /** 拖动结束后短暂吞掉 click（pointerup 之后浏览器还会补一个 click）。 */
 const SUPPRESS_CLICK_MS = 300;
+
+/**
+ * 卡片「展开态」选择器。
+ *
+ * 必须与 uiCss 里让卡片 `transform: translateX(0); clip-path: none` 的
+ * 那组选择器（.lwm-qcard:hover / .lwm-node-selected / [data-editing] /
+ * [data-pinned]）保持一致：拖节点时用它判断一张被压缩的卡片现在是
+ * 「只露一条色带」还是「整张滑出来」。两边漂移的话，投放区会和看到的
+ * 像素对不上。
+ */
+const CARD_EXPANDED_SELECTOR =
+    ':hover, .lwm-node-selected, [data-editing="true"], [data-pinned="true"]';
 
 /** 双击判定窗口：第一下刚选中、第二下落在窗口内，算一次双击（只选中不编辑）。 */
 const DOUBLE_CLICK_WINDOW_MS = 700;
@@ -1640,11 +1654,82 @@ export class QuickCardRail {
     // 供宿主 / 画布调用：投放区判定与高亮
     // ==================================================================
 
-    /** 节点拖动中：这个屏幕点是不是落在侧边投放区（整列）。 */
+    /**
+     * 节点拖动中：这个屏幕点是不是落在卡片栏**实际可见**的像素上。
+     *
+     * 不能拿宿主整列当投放区（旧实现）：收起态卡片被平移到画布右边界
+     * 之外，那一列里除了贴右边缘的 4px 色带之外全是画布。按整列判定，
+     * 用户在画布右侧拖节点时会被误判成「转成快速卡片」，树内落点被清掉、
+     * 自动平移也停了，拖树的手感全被破坏。
+     *
+     * 这里直接按卡片元素算几何，和视觉状态共用一份真值：
+     * - 收起态：翻译后卡片左边界贴在宿主右边缘，与宿主矩形求交后只剩
+     *   那条 4px 色带（加号卡片更窄，展开时自然只占右侧 2em）；
+     * - 展开态（hover / 选中 / 编辑 / 固定）：卡片整张在宿主内，整张可投；
+     * - 被压缩的卡片：竖直方向只算 --lwm-qcard-visible 露出的那一段
+     *   （展开时 CSS 会去掉裁剪，见 visibleBottom）。
+     *
+     * 也就是说：指针必须落在看得见的卡片 / 色带上松手才会转成卡片，
+     * 其余位置都还给导图的正常拖动。
+     */
     public hitTest(clientX: number, clientY: number): boolean {
         if (this.destroyed) return false;
         if (this.host.style.display === 'none') return false;
-        return this.isOverHost(clientX, clientY);
+        const hostRect = this.host.getBoundingClientRect();
+        if (hostRect.width <= 0 || hostRect.height <= 0) return false;
+        // 便宜的整列排除：绝大多数拖动都碰不到这一列
+        if (
+            clientX < hostRect.left ||
+            clientX > hostRect.right ||
+            clientY < hostRect.top ||
+            clientY > hostRect.bottom
+        ) {
+            return false;
+        }
+        // 卡片、草稿卡、加号都在 stack 里，逐个按实际矩形判定
+        const items = Array.from(this.stack.children).filter(
+            (el): el is HTMLElement => el instanceof HTMLElement
+        );
+        for (const el of items) {
+            const rect = el.getBoundingClientRect();
+            // 与宿主可视区求交：宿主 overflow:hidden 裁掉的部分（收起态
+            // 卡片的大半张）不参与命中
+            const left = Math.max(hostRect.left, rect.left);
+            const right = Math.min(hostRect.right, rect.right);
+            const top = Math.max(hostRect.top, rect.top);
+            const bottom = Math.min(
+                hostRect.bottom,
+                this.visibleBottom(el, rect)
+            );
+            if (
+                clientX >= left &&
+                clientX <= right &&
+                clientY >= top &&
+                clientY <= bottom
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 卡片在竖直方向**实际画出来**的下边界。
+     *
+     * 放不下时 layoutStack 会给长卡片挂 clip-path 并写 --lwm-qcard-visible
+     * （可见高度 = 封顶高度 + 半行，还含接缝垫高）；rect 仍是自然高度，
+     * 直接用会把下面一段看不见的区域也算进投放区。
+     * 展开态 CSS 会把 clip-path 去掉、整张滑出来，这时按 rect 算。
+     */
+    private visibleBottom(el: HTMLElement, rect: DOMRect): number {
+        if (el.dataset.clipped !== 'true') return rect.bottom;
+        if (el.matches(CARD_EXPANDED_SELECTOR)) return rect.bottom;
+        const visible = parseFloat(
+            el.style.getPropertyValue('--lwm-qcard-visible')
+        );
+        return Number.isFinite(visible)
+            ? Math.min(rect.bottom, rect.top + visible)
+            : rect.bottom;
     }
 
     /** 节点拖到侧边上时的高亮（由宿主在拖动过程中调用）。 */
