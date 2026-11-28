@@ -107,7 +107,7 @@ export function getContentSecurityPolicy(webview: vscode.Webview, _nonce: string
  * Validation prevents unexpected values from breaking the inline `<style>`
  * block that sets `:root { --livewritemd-font-weight: <value>; }`.
  */
-function getEditorFontWeightCss(): string {
+export function getEditorFontWeightCss(): string {
     const raw = vscode.workspace.getConfiguration('editor').get<string | number>('fontWeight');
 
     if (raw === undefined || raw === null) {
@@ -143,7 +143,7 @@ function getEditorFontWeightCss(): string {
  * Anything that fails type/finiteness checks falls back to `1.7em` so a broken
  * setting cannot inject invalid CSS or open the inline `<style>` block to XSS.
  */
-function getEditorLineHeightCss(): string {
+export function getEditorLineHeightCss(): string {
     const raw = vscode.workspace.getConfiguration('editor').get<number>('lineHeight');
 
     if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {

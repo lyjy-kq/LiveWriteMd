@@ -7,7 +7,7 @@
  */
 
 import type { MindMapApp } from '../mindmapApp.js';
-import { addChildNode, addSiblingNode } from '.././edit/add.js';
+import { addChildNode } from '../edit/add.js';
 import { deleteChildNodes, deleteNode, deleteNodeFormat, deleteNodes, deleteSelfKeepChildren } from '.././edit/remove.js';
 import { countSubtreeNodes } from '.././edit/shared.js';
 import { buildMindMapTree } from '.././treeBuilder.js';
@@ -66,14 +66,6 @@ export function addChild(app: MindMapApp) : void {
     if (!app.selectedUid || !app.currentTree) return;
     app.endEditBeforeStructuralOp();
     app.commit(addChildNode(app.markdown, app.currentTree, app.selectedUid));
-}
-
-
-/** 新增兄弟节点。 */
-export function addSibling(app: MindMapApp) : void {
-    if (!app.selectedUid || !app.currentTree) return;
-    app.endEditBeforeStructuralOp();
-    app.commit(addSiblingNode(app.markdown, app.currentTree, app.selectedUid));
 }
 
 

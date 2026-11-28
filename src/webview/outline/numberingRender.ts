@@ -27,7 +27,7 @@ import { ROMAN_UNICODE_UPPER_START, ROMAN_UNICODE_LOWER_START, CIRCLED_START, CI
  * @param value - 数值
  * @returns 中文数字串
  */
-function renderChineseNumber(value: number): string {
+export function renderChineseNumber(value: number): string {
     const digits = ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
 
     /** 渲染 1-99 这一段（供百位、千位之后复用）。 */

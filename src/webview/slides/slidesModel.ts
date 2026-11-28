@@ -13,6 +13,8 @@
 import { GFM } from '@lezer/markdown';
 import type { SyntaxNode } from '@lezer/common';
 import { tunedMarkdownLanguage } from '../codemirror/extensions/markdownParser.js';
+import { collectAtxHeadingNumbers } from '../codemirror/extensions/livePreview/headingPrefixes.js';
+import { collectDashListNumbers } from '../codemirror/extensions/livePreview/listPrefixes.js';
 import { maskQuickCardLines } from '../mindmap/edit/staging.js';
 
 export type BlockKind =
@@ -77,6 +79,9 @@ export interface SlideBlock {
     kind: BlockKind;
     /** 标题级别（1-6），非标题为 undefined。 */
     level?: number;
+    headingNumber?: string;
+    /** 拆页后的相对行号 → 源列表里的编号。 */
+    listNumbers?: ReadonlyMap<number, string>;
     /** 0-based 起始行（含）。 */
     fromLine: number;
     /** 0-based 结束行（含）。 */
@@ -119,6 +124,8 @@ export interface SlideItem {
     blockId: string;
     /** 标题级别（1-6），非标题为 undefined。 */
     level?: number;
+    headingNumber?: string;
+    listNumber?: string;
     /** 树深度；见接口注释。 */
     depth: number;
     /** 同一父节点下的节点共享 parentId。 */
@@ -365,6 +372,7 @@ function blockToItem(block: SlideBlock): SlideItem {
         kind: block.kind,
         blockId: block.id,
         level: block.level,
+        headingNumber: block.headingNumber,
         depth: 0,
         parentId: 'body',
         fromLine: block.fromLine,
@@ -396,13 +404,14 @@ function buildListItems(
     depth: number,
     relLine: (pos: number) => number,
     lines: string[],
-    ordered: boolean
+    ordered: boolean,
+    listNumbers: ReadonlyMap<number, string>
 ): SlideItem[] {
     const items: SlideItem[] = [];
     for (let node = listNode.firstChild; node; node = node.nextSibling) {
         if (node.name === 'ListItem') {
             items.push(
-                buildListItem(block, node, parentId, depth, relLine, lines, ordered)
+                buildListItem(block, node, parentId, depth, relLine, lines, ordered, listNumbers)
             );
         }
     }
@@ -417,7 +426,8 @@ function buildListItem(
     depth: number,
     relLine: (pos: number) => number,
     lines: string[],
-    ordered: boolean
+    ordered: boolean,
+    listNumbers: ReadonlyMap<number, string>
 ): SlideItem {
     const startRel = relLine(itemNode.from);
     /** 自身内容的结束行：首个 Paragraph / Task 的结束；没有就只占标记行。 */
@@ -438,7 +448,8 @@ function buildListItem(
                     depth + 1,
                     relLine,
                     lines,
-                    child.name === 'OrderedList'
+                    child.name === 'OrderedList',
+                    listNumbers
                 )
             );
             continue;
@@ -487,6 +498,7 @@ function buildListItem(
         indent: leadingIndent(selfSource),
         media: false,
         ordered,
+        listNumber: listNumbers.get(itemNode.from),
         children,
     };
     // 子节点的 parentId 需要引用父节点 id，先建完父节点再回填。
@@ -505,6 +517,7 @@ export function buildBlockItems(block: SlideBlock): SlideItem[] {
 
     const source = block.source;
     const tree = mdParser.parse(source);
+    const listNumbers = collectDashListNumbers(tree, (from, to) => source.slice(from, to));
     const starts = buildLineStarts(source);
     const relLine = (pos: number): number => lineIndexOf(starts, pos);
     const lines = source.split('\n');
@@ -519,7 +532,8 @@ export function buildBlockItems(block: SlideBlock): SlideItem[] {
                     1,
                     relLine,
                     lines,
-                    node.name === 'OrderedList'
+                    node.name === 'OrderedList',
+                    listNumbers
                 )
             );
         }
@@ -543,6 +557,9 @@ export function parseDeck(
     const { endLine, meta } = parseFrontMatter(parseText);
     const tree = mdParser.parse(parseText);
     const starts = buildLineStarts(parseText);
+    const headingNumbers = collectAtxHeadingNumbers(
+        tree, (from, to) => parseText.slice(from, to), starts[endLine + 1] ?? parseText.length
+    );
     const blocks: SlideBlock[] = [];
 
     let node: SyntaxNode | null = tree.topNode.firstChild;
@@ -560,10 +577,12 @@ export function parseDeck(
         }
         const cls = classify(node, raw);
         if (cls) {
+            const headingNumber = headingNumbers.get(node.from);
             blocks.push({
-                id: `${cls.kind}:${fromLine}:${hashSource(raw)}`,
+                id: `${cls.kind}:${fromLine}:${hashSource(raw)}${headingNumber === undefined ? '' : `:${headingNumber}`}`,
                 kind: cls.kind,
                 level: cls.level,
+                headingNumber,
                 fromLine,
                 toLine,
                 source: raw,

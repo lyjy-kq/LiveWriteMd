@@ -8,13 +8,33 @@ import { findFileLinkMatches } from '../../../../shared/link/fileLink.js';
 import { matchHeadingIndex } from '../../../../shared/link/internalLink.js';
 import { hideDeco } from './decor/decorations.js';
 import { windowLines } from './ranges.js';
-import { livePreviewDisplayOnly } from './state.js';
+import { isForcedSourceRange, livePreviewDisplayOnly } from './state.js';
 import type { ILineRange } from './types.js';
 import { StateEffect, StateField } from '@codemirror/state';
 import type { EditorState } from '@codemirror/state';
 import { Decoration, EditorView } from '@codemirror/view';
 import type { DecorationSet } from '@codemirror/view';
 import type { SyntaxNode, Tree } from '@lezer/common';
+
+/**
+ * 链接只在光标进入自身、选区覆盖自身或整行被强制展开时显示源码。
+ * focusedRange 仅作编辑区域门禁：只读预览没有聚焦区间，不能因为默认
+ * 光标恰好在文档开头，就把第一个链接展开。链接仍不参与字号补偿。
+ */
+export function shouldRevealLinkSource(
+    state: EditorState,
+    from: number,
+    to: number,
+    focusedRange: ILineRange
+): boolean {
+    if (!(from < focusedRange.to && to > focusedRange.from)) return false;
+    if (isForcedSourceRange(state, from, to)) return true;
+    return state.selection.ranges.some((selection) =>
+        selection.empty
+            ? selection.head >= from && selection.head <= to
+            : selection.from < to && selection.to > from
+    );
+}
 
 
 // =============================================================================
@@ -146,12 +166,12 @@ export const WIKI_LINK_SKIP_NODES = new Set([
  * 不给 data-href（点击退回普通文本行为，方便用户原地修）。
  *
  * 遵守「A 套（openScale/openWrap）不许识别 Link」：这里只产出
- * hide / mark 装饰，不进点击展开与宽度补偿体系。
+ * hide / mark 装饰，按链接自身范围切换源码，不进宽度补偿体系。
  *
  * @param state - 当前编辑器状态
  * @param decos - 待写入的装饰数组
  * @param range - 渲染窗口
- * @param focusedRange - 当前源码区间（聚焦行保持源码）
+ * @param focusedRange - 当前可编辑源码区间（链接显隐还需判断实际选区）
  * @param tree - 当前语法树
  */
 export function collectWikiInternalLinkDecorations(
@@ -176,8 +196,8 @@ export function collectWikiInternalLinkDecorations(
             const to = from + match[0].length;
             // `![[...]]` 是 wiki 图片，不是内链
             if (match.index > 0 && line.text[match.index - 1] === '!') continue;
-            // 聚焦区间（光标 / 选区所在块）保持源码形态
-            if (from < focusedRange.to && to > focusedRange.from) continue;
+            // 只展开光标 / 选区实际命中的链接，同一行其他链接继续预览。
+            if (shouldRevealLinkSource(state, from, to, focusedRange)) continue;
             // 代码 / 图片 / 完整内联链接内部不识别
             let skip = false;
             let node: SyntaxNode | null = tree.resolveInner(from + 1, 1);
@@ -256,7 +276,7 @@ export function looksLikeFilePath(dest: string): boolean {
  * @param state - 当前编辑器状态
  * @param decos - 待写入的装饰数组
  * @param range - 渲染窗口
- * @param focusedRange - 当前源码区间（聚焦行保持源码）
+ * @param focusedRange - 当前可编辑源码区间（链接显隐还需判断实际选区）
  * @param tree - 当前语法树
  */
 export function collectSpacedFileLinkDecorations(
@@ -280,8 +300,7 @@ export function collectSpacedFileLinkDecorations(
             const to = from + match[0].length;
             // 图片 `![alt](...)` 不在这条通道（图片走 Image 分支）
             if (match.index > 0 && line.text[match.index - 1] === '!') continue;
-            // 聚焦区间保持源码
-            if (from < focusedRange.to && to > focusedRange.from) continue;
+            if (shouldRevealLinkSource(state, from, to, focusedRange)) continue;
             // 代码 / 图片 / 表格 / 完整链接内部不识别（与 wiki 内链同一套跳过规则）
             let skip = false;
             let node: SyntaxNode | null = tree.resolveInner(from + 1, 1);

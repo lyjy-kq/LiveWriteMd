@@ -69,6 +69,8 @@ export interface InitMessage extends BaseMessage {
     theme: ThemeType;
     /** 当前文档 URI。 */
     documentUri: string;
+    /** 当前文档相对项目根目录的路径（复制正文时作为剪贴板首行）。 */
+    documentRelativePath?: string;
     /** 编辑器设置（结构化：行号 / 换行 / 行宽 / 字号）。 */
     settings?: LiveWriteMdEditorSettings;
     /** 全部设置（含颜色、个性化项），供 settingsState 注入 CSS 变量与运行时读取。 */
@@ -242,18 +244,14 @@ export interface UpdateSettingMessage extends BaseMessage {
     value: SettingValue;
 }
 
-/**
- * 幻灯片放映全屏请求（Webview -> 扩展）。
- *
- * VS Code webview 的 iframe 没有 allowfullscreen，requestFullscreen 多半
- * 会被拒绝；这时由扩展宿主执行 workbench.action.toggleFullScreen，把窗口
- * 切到物理全屏（等价于用户按 F11）。
- */
+/** 从当前页开始在独立窗口放映（Webview -> 扩展）。 */
 export interface SlidesFullscreenMessage extends BaseMessage {
-    /** 消息类型。 */
     type: 'slidesFullscreen';
-    /** true = 进入窗口全屏，false = 退出窗口全屏。 */
-    on: boolean;
+    /** 从 Webview 获取快照，保留尚未保存的编辑。 */
+    content: string;
+    /** 当前页正文的首行（0-based），封面用 null。 */
+    startLine: number | null;
+    fontSize: number;
 }
 
 /**

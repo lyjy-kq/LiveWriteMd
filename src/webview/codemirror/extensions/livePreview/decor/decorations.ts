@@ -56,6 +56,16 @@ export const srcDelimDeco = Decoration.mark({ class: 'cm-md-src-delim' });
  */
 export const srcMarkActiveDeco = Decoration.mark({ class: 'cm-md-src-mark-active' });
 
+/** 编号和源码共用一个标记盒，列表可以指定同组的标记列宽。 */
+export function numberedPrefixDeco(kind: 'heading' | 'list', number: string, showSource: boolean, width?: number): Decoration {
+    const attributes: Record<string, string> = { [`data-${kind}-number`]: number };
+    if (width !== undefined) attributes.style = `width:${width}px`;
+    return Decoration.mark({
+        class: `cm-md-number-prefix cm-md-${kind}-prefix${showSource ? ' is-source' : ''}`,
+        attributes,
+    });
+}
+
 /** Marks bold content */
 export const boldMarkDeco = Decoration.mark({ class: 'cm-md-bold' });
 

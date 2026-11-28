@@ -32,6 +32,8 @@ export interface OutlineNode {
     level: number;
     /** 鏍囬鏂囨湰銆?*/
     text: string;
+    /** 与正文渲染态相同的编号。源码已有编号时直接显示原有标题文本。 */
+    displayNumber?: string;
     /** 鏍囬鎵€鍦ㄨ鍙凤紝浠?1 寮€濮嬨€?*/
     line: number;
     /** 瀛愭爣棰樿妭鐐瑰垪琛ㄣ€?*/

@@ -182,6 +182,11 @@ function applyOneToCss(key: string, value: SettingValue): void {
             break;
         }
 
+        // 明暗正文分别注入变量，由各编辑器的实际主题选择，导图可独立切换主题。
+        // 清空时 applyColor 会移除变量，恢复对应主题的默认色。
+        case 'bodyColorLight': applyColor('--livewritemd-body-color-light', value); break;
+        case 'bodyColorDark': applyColor('--livewritemd-body-color-dark', value); break;
+
         // ---- 标题颜色 ----
         case 'h1Color': applyColor('--livewritemd-h1-color', value); break;
         case 'h2Color': applyColor('--livewritemd-h2-color', value); break;

@@ -67,10 +67,10 @@ export function mountNode(c: MapCanvas, node: MapNode, enqueueUpgrade = true) : 
 
 /** 从画布卸下节点（显示实例保留在缓存里）。 */
 export function unmountNode(c: MapCanvas, uid: string) : void {
-    // 编辑中的节点不能卸；正在拖动的节点也不能卸 ——
-    // 拖动时 wrapper 跟着指针走，但布局盒还停在原位，
-    // 自动平移可能把「布局盒」移出视口，误把用户手里的节点收走。
-    if (uid === c.editingUid || uid === c.drag?.uid) return;
+    // 编辑中的节点不能卸；正在拖动的节点也不能卸（多选整体拖动时整组都
+    // 算）—— 拖动时 wrapper 跟着指针走，但布局盒还停在原位，自动平移
+    // 可能把「布局盒」移出视口，误把用户手里的节点收走。
+    if (uid === c.editingUid || (c.drag?.uids.includes(uid) ?? false)) return;
     const node = c.byUid.get(uid);
     if (!node?.wrapper) return;
     c.unmountTotal += 1;

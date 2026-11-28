@@ -7,6 +7,10 @@
  * @module webview/outline/outlineHeadingParse
  */
 
+import { DocInput } from '@codemirror/language';
+import { Text } from '@codemirror/state';
+import { collectAtxHeadingNumbers } from '../codemirror/extensions/livePreview/headingPrefixes.js';
+import { tunedMarkdownLanguage } from '../codemirror/extensions/markdownParser.js';
 import type { OutlineNode } from './outlinePanel.js';
 
 /**
@@ -15,6 +19,14 @@ import type { OutlineNode } from './outlinePanel.js';
  */
 export function parseHeadings(content: string): OutlineNode[] {
     const lines = content.split(/\r?\n/);
+    const markdownDoc = Text.of(lines);
+    // 用正文的解析器和编号规则，只按行号把展示编号关联到大纲节点。
+    const tree = tunedMarkdownLanguage.parser.parse(new DocInput(markdownDoc));
+    const numbers = collectAtxHeadingNumbers(tree, (from, to) => markdownDoc.sliceString(from, to));
+    const numbersByLine = new Map<number, string>();
+    for (const [from, number] of numbers) {
+        if (number) numbersByLine.set(markdownDoc.lineAt(from).number, number);
+    }
     const rootNodes: OutlineNode[] = [];
     const stack: OutlineNode[] = [];
     const siblingCounts = new Map<string, number>();
@@ -52,7 +64,8 @@ export function parseHeadings(content: string): OutlineNode[] {
                 siblingCounts,
                 atxMatch[1].length,
                 normalizeHeadingText(atxMatch[2]),
-                lineNumber + 1
+                lineNumber + 1,
+                numbersByLine.get(lineNumber + 1)
             );
             continue;
         }
@@ -89,7 +102,8 @@ export function pushHeadingNode(
     siblingCounts: Map<string, number>,
     level: number,
     text: string,
-    line: number
+    line: number,
+    displayNumber?: string
 ): void {
     if (!text) {
         return;
@@ -108,6 +122,7 @@ export function pushHeadingNode(
         id: `${siblingKey}|${siblingIndex}|${line}`,
         level,
         text,
+        displayNumber,
         line,
         children: [],
     };

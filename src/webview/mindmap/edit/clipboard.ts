@@ -118,6 +118,10 @@ function headingContinuationLines(selfLines: string[]): string[] {
  *   粘到文本框不该带着原来的层级缩进；
  * - 块与块之间空行分隔（防止两个段落粘成一段）。
  *
+ * 根节点（文件名）比较特殊：它不是 Markdown 里的一块，没有行区间。
+ * 它被选中时（Ctrl+A 全选 / Ctrl 点文件名），按 `# 文件名` 作为一级标题
+ * 补在结果最前面 —— 这样全选复制能把文件名一起带出去。
+ *
  * 设计上剪贴板里就是纯 Markdown：粘到文本框是纯文本，粘回导图时
  * 由 insertSubtreeFromText 重新解析成节点，不需要自定义剪贴板格式。
  *
@@ -130,15 +134,22 @@ export function extractSubtreeText(
 ): string {
     const lines = markdown.split('\n');
     const ranges: Array<{ from: number; to: number }> = [];
+    /** 根节点被选中时的文件名（其它节点没有这个「虚拟文本」）。 */
+    let rootText: string | null = null;
     for (const uid of uids) {
         const found = findNodeByUid(tree, uid);
         const node = found?.node;
-        if (!node || node.data._kind === 'root') continue;
+        if (!node) continue;
+        // 根 = 文件名：没有源行区间，单独记下来，最后拼成一级标题
+        if (node.data._kind === 'root') {
+            const text = node.data.text.trim();
+            if (text) rootText = text;
+            continue;
+        }
         const range = node.data._lineRange;
         if (!range) continue;
         ranges.push({ from: range.fromLine, to: range.toLine });
     }
-    if (ranges.length === 0) return '';
     ranges.sort((a, b) => a.from - b.from);
     const kept: Array<{ from: number; to: number }> = [];
     for (const range of ranges) {
@@ -155,10 +166,14 @@ export function extractSubtreeText(
         const indent = Math.min(...nonEmpty.map((line) => listIndentOf(line)));
         return indent > 0 ? reindentLines(block, -indent) : block;
     });
-    return blocks
+    const body = blocks
         .map((block) => block.join('\n').replace(/\n{3,}/g, '\n\n').trim())
         .filter((block) => block !== '')
         .join('\n\n');
+    if (rootText === null) return body;
+    // 文件名当一级标题：粘回导图会成为一个标题节点，粘到笔记里就是标题
+    const heading = `# ${rootText}`;
+    return body ? `${heading}\n\n${body}` : heading;
 }
 
 

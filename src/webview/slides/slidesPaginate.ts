@@ -718,6 +718,8 @@ function buildFragments(
                 id: first.id,
                 kind: first.kind,
                 level: first.level,
+                headingNumber: first.headingNumber,
+                listNumbers: first.listNumber ? new Map([[0, first.listNumber]]) : undefined,
                 fromLine: first.fromLine,
                 toLine: first.toLine,
                 source: first.source,
@@ -775,6 +777,10 @@ function buildFragments(
         }
 
         const raw = lines.slice(first.fromLine, endLine + 1).join('\n');
+        const listNumbers = new Map<number, string>();
+        for (const item of items.slice(i, end)) {
+            if (item.listNumber) listNumbers.set(item.fromLine - first.fromLine, item.listNumber);
+        }
 
         const fragment: SlideBlock = {
             id:
@@ -783,6 +789,8 @@ function buildFragments(
                     : `${first.id}..${last.id}`,
             kind: first.kind,
             level: first.level,
+            headingNumber: first.headingNumber,
+            listNumbers: listNumbers.size > 0 ? listNumbers : undefined,
             fromLine: first.fromLine,
             toLine: endLine,
             source: dedentText(raw, first.indent),

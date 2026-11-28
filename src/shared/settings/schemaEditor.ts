@@ -42,6 +42,14 @@ export const EDITOR_SECTIONS: SettingSection[] = [
                 control: 'toggle',
                 default: true,
             },
+            {
+                key: 'selectionToolbar',
+                label: '选中文字浮动工具栏',
+                description:
+                    '选中文字后在选区上方显示格式工具栏（加粗、标题、链接等）。关闭后不再出现，快捷键仍然可用。',
+                control: 'toggle',
+                default: true,
+            },
         ],
     },
     {
@@ -185,8 +193,22 @@ export const EDITOR_SECTIONS: SettingSection[] = [
         label: '标题与文字',
         icon: '🎨',
         description:
-            '控制标题、加粗、斜体、删除线的颜色和字形，想让文档的层次更好看时从这里调。',
+            '控制明暗主题正文、标题、加粗、斜体、删除线的颜色和字形。',
         items: [
+            {
+                key: 'bodyColorLight',
+                label: '浅色正文颜色',
+                description: '浅色模式下的默认正文颜色，实时编辑器、导图和快速卡片共用；留空使用纯黑色（#000000）。',
+                control: 'color',
+                default: '',
+            },
+            {
+                key: 'bodyColorDark',
+                label: '深色正文颜色',
+                description: '深色模式下的默认正文颜色，实时编辑器、导图和快速卡片共用；留空使用近白色（#EEEEEE）。',
+                control: 'color',
+                default: '',
+            },
             {
                 key: 'h1Color',
                 label: '一级标题颜色',

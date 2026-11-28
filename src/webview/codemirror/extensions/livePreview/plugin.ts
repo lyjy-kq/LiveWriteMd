@@ -97,6 +97,8 @@ import { collectCheckboxDecorations, collectHeadingFontDecorations, collectImage
 import { anchorFlashClearEffect, anchorFlashEffect, anchorFlashField, collectFileLinkDecorations, collectSpacedFileLinkDecorations, collectWikiInternalLinkDecorations, findHeadingPos } from './collectLinks.js';
 import { collectListIndentDecorations } from './listIndentDecorations.js';
 import { applyTreeDecorations } from './treeDecorations.js';
+import { collectHeadingPrefixes } from './headingPrefixes.js';
+import { collectDashListPrefixes } from './listPrefixes.js';
 import { parseInlineImageTag } from './inline/inlineEngine.js';
 
 
@@ -233,6 +235,7 @@ function buildWindowDecorations(
     // 记下本视图这一轮用的字体环境；挂载后由 tableWidthBootstrap 与
     // 真实计算样式比对，不一致就补一轮（首屏构建常常发生在样式就位之前）
     if (view) viewBuildEnv.set(view, measureEnv);
+    const listPrefixes = collectDashListPrefixes(state, tree, range, decos, measureEnv);
     applyTreeDecorations(
         state,
         decos,
@@ -242,8 +245,10 @@ function buildWindowDecorations(
         focusedRange,
         activeInlineNode,
         taskMarkerPositions,
-        measureEnv
+        measureEnv,
+        listPrefixes.quotedLines
     );
+    collectHeadingPrefixes(state, tree, range, focusedRange, decos);
     collectFootnoteDecorations(state, decos, range, focusedRange);
     collectHeadingFontDecorations(state, decos, range, focusedRange, tree);
     collectCheckboxDecorations(state, decos, range, focusedRange, tree, taskMarkerPositions);
@@ -259,7 +264,7 @@ function buildWindowDecorations(
     // 会把节点撑成无限宽。
     collectTableDecorations(state, decos, tree, range, composing, view);
     // 列表缩进：层级引导线 + 行首空白对齐（两种状态下长得一样）
-    collectListIndentDecorations(state, decos, range, measureEnv);
+    collectListIndentDecorations(state, decos, range, measureEnv, listPrefixes, tree);
     // 聚焦块处理：块级标记压 0 宽、行级样式补齐、光标所在的行内元素就地展开
     // 并整体缩放补偿宽度（详见 focusMarks.ts）
     collectFocusDecorations(
@@ -272,7 +277,9 @@ function buildWindowDecorations(
         tree,
         activeInlineNode,
         // 跨行宽度补偿按「当前视图」量折行宽度与字体（导图节点是独立 mini-CM）
-        view
+        view,
+        range,
+        listPrefixes.quotedLines
     );
     return RangeSet.of(decos, true);
 }
@@ -308,11 +315,15 @@ export const livePreviewPlugin = ViewPlugin.fromClass(
         }
 
         update(update: ViewUpdate): void {
-            if (!needsRebuild(update)) return;
+            // 已展开的元素需要用新的行宽、换行设置或字体重新对齐。普通浏览不额外重建。
+            const inlineGeometryChanged = !update.docChanged && update.geometryChanged &&
+                !!update.view.contentDOM.querySelector('.cm-md-src-open');
+            if (!needsRebuild(update) && !inlineGeometryChanged) return;
             const next = renderRange(update.view);
             // 视口还在上一轮的窗口里（只是滚了一点）：不用重建
             if (
                 update.viewportChanged &&
+                !inlineGeometryChanged &&
                 !update.docChanged &&
                 !update.selectionSet &&
                 next.from >= this.window.from &&

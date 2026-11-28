@@ -290,18 +290,6 @@ export const BLOCK_STYLES = {
             padding: '0 !important',
         },
         // =================================================================
-        // 选区高亮层
-        // =================================================================
-        // 选区高亮走 mark 装饰（codeBlockSelection.ts），drawSelection 那一层矩形不要：
-        // 多行选区的中间那些行会被画成通栏色块，和只涂文字的 mark 叠在一起就是「两重选择框」。
-        //
-        // 必须用 !important：CodeMirror 的 LayerView 在 Chrome 下会走 webkit 分支，
-        // 每次重画都把内联的 display 改回 ''（只有没内容时才设成 none），
-        // codeBlockSelection 在构造函数里设的那一次 display:none 会被它抹掉 —— 实测过。
-        '.cm-selectionLayer': {
-            display: 'none !important',
-        },
-        // =================================================================
         // Mermaid diagrams
         // =================================================================
         // Mermaid 图同样默认 75% 宽并居中；它是块级 widget，直接靠 auto margin 居中即可。

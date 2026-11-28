@@ -347,11 +347,12 @@ function isTerminatorAfterSuffix(text: string, pos: number, suffixConsumed: bool
 /**
  * 解析标题正文开头的编号前缀。
  *
- * 依次尝试三种形态：
+ * 依次尝试四种形态：
  *
  * 1. **章节式**：`第 N 章/节/部分/篇/条/款/项/回`（N 为阿拉伯或中文数字）；
  * 2. **包围式**：`（N）` / `(N)`（括号里也允许原子链，如 `(1.1)`）；
- * 3. **普通链式**：`N.N.N` + 可选后缀（`.`、`、`、`)` 等）。
+ * 3. **题号式**：`Q6.`、`q6.1.`；
+ * 4. **普通链式**：`N.N.N` + 可选后缀（`.`、`、`、`)` 等）。
  *
  * @param text - 标题正文（不含 `#` 标记）
  * @returns 编号格式与前缀长度；开头没有编号时返回 null
@@ -407,7 +408,26 @@ export function parseNumbering(text: string): ParsedNumbering | null {
         }
     }
 
-    // 3) 普通链式
+    // 3) 题号式。保留点号和边界要求，避免把「Q6 性能」或「Q6.md」当成编号。
+    const question = /^([Qq])([0-9]+(?:[.．][0-9]+)*)([.．])/.exec(text);
+    if (question) {
+        const end = question[0].length;
+        if (isTerminatorAfterSuffix(text, end, true)) {
+            const separators = question[2].match(/[.．]/g) ?? [];
+            return {
+                format: {
+                    open: question[1],
+                    segments: Array.from({ length: separators.length + 1 }, () => 'arabic'),
+                    separators,
+                    close: question[3],
+                    spaceAfter: text[end] === ' ' || text[end] === '\t',
+                },
+                length: end,
+            };
+        }
+    }
+
+    // 4) 普通链式
     const chain = parseChain(text, 0);
     if (chain && chain.atoms.length > 0) {
         let close = '';
@@ -417,7 +437,9 @@ export function parseNumbering(text: string): ParsedNumbering | null {
             close = text[end];
             end += 1;
         }
-        if (isTerminatorAfterSuffix(text, end, close !== '')) {
+        // 中文数字加顿号已经明确标出编号，后面可以直接接英文标题，如「三、Go 语言基础」。
+        const chineseEnumeration = close === '、' && chain.atoms[0].type === 'chinese';
+        if (chineseEnumeration || isTerminatorAfterSuffix(text, end, close !== '')) {
             return {
                 format: {
                     open: '',

@@ -58,8 +58,12 @@ export interface MindMapNodePayload {
     _selfLineRange?: NodeLineRange;
     /** 标题层级 1-6。 */
     _headingLevel?: number;
+    /** 从整篇文档计算的渲染编号。 */
+    _headingNumber?: string;
     /** 列表节点是否有序列表。 */
     _listOrdered?: boolean;
+    /** 当前项在原文同级列表里的展示编号。 */
+    _listNumber?: string;
     /** 代码块节点的语言标识（ fenced ``` 后的 info 串，可空）。 */
     _language?: string;
     /** 图片节点的地址（原始 md 里的写法，未解析）。 */

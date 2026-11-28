@@ -40,6 +40,7 @@ interface PanelEntry {
 interface PanelIncomingMessage {
     type?: string;
     content?: string;
+    text?: string;
     message?: string;
     stack?: string;
 }
@@ -190,10 +191,18 @@ export class MindmapPanelManager implements vscode.Disposable {
                 break;
             }
 
+            // 选中文字工具栏的「复制为 Markdown」：面板没有主 webview 的
+            // 剪贴板 relay，统一由扩展宿主写系统剪贴板。
+            case 'copyToClipboard' as typeof MESSAGE_TYPES.READY: {
+                if (typeof message.text === 'string') {
+                    await vscode.env.clipboard.writeText(message.text);
+                }
+                break;
+            }
+
             // 面板导图 Ctrl+S：强制写回 + 保存。
             // 内容与文档一致就不覆盖（少一步撤销），但保存照做。
-            case MESSAGE_TYPES.SAVE_DOCUMENT: {
-                if (typeof message.content !== 'string') return;
+            case MESSAGE_TYPES.SAVE_DOCUMENT: {                if (typeof message.content !== 'string') return;
                 // 先记账再 applyEdit：随后的 onDidChangeTextDocument 据此跳过回推
                 entry.lastIncomingContent = message.content;
                 try {

@@ -34,11 +34,13 @@ import { createLivePreviewExtension } from './extensions/livePreview/index.js';
 import { tableRemeasureEffect } from './extensions/livePreview/state.js';
 import { gutterFold } from './extensions/gutterFold.js';
 import { listEnterExtension } from './extensions/listEnter.js';
+import { autoDashListIndent } from '../editing/markdownLayout.js';
 import { settingsState } from '../settings/settingsState.js';
 import { searchMatchCount } from './extensions/searchMatchCount.js';
 import { searchPanelTheme, searchPanelKeymap, searchPanelPhrases } from './extensions/searchPanel.js';
 import { codeLanguages } from './codeLanguages.js';
 import type { CodeMirrorEditor } from './editor.js';
+import { withDocumentPath } from '../editing/documentClipboard.js';
 
 /**
  * 检测 VS Code 当前主题类型。
@@ -106,9 +108,7 @@ export function createEditorView(editor: CodeMirrorEditor, initialContent: strin
         // Multiple selections / cursors (required for rectangular selection)
         EditorState.allowMultipleSelections.of(true),
         drawSelection(),
-        // Selection highlight via mark decorations (all modes).
-        // Hides drawSelection's selectionLayer and uses inline marks instead,
-        // ensuring selection is always visible above element backgrounds.
+        // 光标沿用 CodeMirror，选区按视觉行覆盖正文与缩进。
         codeBlockSelectionPlugin,
 
         // Rectangular selection (Alt+Shift+Drag, matching VS Code behavior)
@@ -169,7 +169,7 @@ export function createEditorView(editor: CodeMirrorEditor, initialContent: strin
                         if (from !== to) {
                             const selectedText = view.state.sliceDoc(from, to);
                             event.preventDefault();
-                            copyTextToClipboard(selectedText);
+                            copyTextToClipboard(withDocumentPath(selectedText));
                             return true;
                         }
                     }
@@ -213,7 +213,7 @@ export function createEditorView(editor: CodeMirrorEditor, initialContent: strin
         ),
 
         // Live Preview (Obsidian-style Markdown rendering, dynamically reconfigurable)
-        editor.livePreviewCompartment.of(createLivePreviewExtension()),
+        editor.livePreviewCompartment.of([createLivePreviewExtension(), autoDashListIndent]),
 
         // Content change listener
         // Skip during IME composition — compositionend handler below

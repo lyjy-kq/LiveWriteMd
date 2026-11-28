@@ -108,6 +108,40 @@ function isOnNodeScrollbar(wrapper: HTMLElement, event: PointerEvent): boolean {
     return false;
 }
 
+/**
+ * 多选整体拖动时这一下要拖哪些节点。
+ *
+ * 只有「有逻辑」的多选才允许整体拖动：组内节点必须是**同一个父节点的
+ * 兄弟**，且不含 root / meta。同父保证它们在 Markdown 里本来就是并列的
+ * 块，整组搬走时顺序天然成立；跨父的选中（比如一个标题 + 它下面某层
+ * 的列表项）没有统一的搬法，直接禁止拖动而不是偷偷只拖一个。
+ *
+ * 只 Ctrl 选中了 1 个节点时按普通单节点拖动处理（集合不参与判定）。
+ *
+ * @returns 整组 uid；不允许拖动时返回 null
+ */
+function multiDragGroup(c: MapCanvas, uid: string): string[] | null {
+    if (c.multiSelected.size === 0 || !c.multiSelected.has(uid)) return null;
+    const nodes: MapNode[] = [];
+    for (const multiUid of c.multiSelected) {
+        const node = c.byUid.get(multiUid);
+        if (!node) return null;
+        nodes.push(node);
+    }
+    if (nodes.length === 1) {
+        const only = nodes[0];
+        return only.kind === 'root' || only.kind === 'meta' ? null : [only.uid];
+    }
+    const parent = nodes[0].parent;
+    if (!parent) return null;
+    for (const node of nodes) {
+        if (node.parent !== parent) return null;
+        if (node.kind === 'root' || node.kind === 'meta') return null;
+    }
+    return nodes.map((node) => node.uid);
+}
+
+
 export function handlePointerDown(c: MapCanvas, event: PointerEvent) : void {
     if (!c.active || event.button === 2) return;
     const target = event.target as Element | null;
@@ -190,10 +224,11 @@ export function handlePointerDown(c: MapCanvas, event: PointerEvent) : void {
     // Ctrl / Cmd + 按下：进入「框选或切换选中」手势。
     // 不抢占文字选择：落在 CM 正文里且没拖动时，交给上层当 Ctrl 点处理。
     if (event.ctrlKey || event.metaKey) {
-        // 先通知上层清掉上一次多选（框 + 节点选中态）：新一轮 Ctrl 手势
-        // 应该从空集合开始。放在这里而不是 pointerup，是因为「按下」
-        // 就是新一轮手势的开始，旧选中框不该再等到松手才消失。
-        c.options.onMultiGestureStart?.();
+        // 从**空白处**按下才清掉上一轮多选（新一轮框选从空集合开始）；
+        // 按在节点上是 Ctrl 加选 / 减选，清空会让多选永远只剩最后点的那个。
+        // 无论清不清，这一次 Ctrl 都算「用在手势上了」，上层要消费掉
+        // 「单独按 Ctrl 松手时清空」的待办（见 appSelection.beginMultiGesture）。
+        c.options.onMultiGestureStart?.(!inNode);
         c.pointer = {
             kind: 'marquee',
             pointerId: event.pointerId,
@@ -219,14 +254,20 @@ export function handlePointerDown(c: MapCanvas, event: PointerEvent) : void {
         // 文字被涂蓝、节点纹丝不动。未选中的节点仍保留拖选文字的手势，
         // 这样显示态里的文字依旧能直接框选；文字编辑态（第二次单击）本来就会
         // 提前 return，选字完全交给 mini-CM。
+        //
+        // 多选（Ctrl 点 / 框选）之后，按在组内任意一个节点上都是整组拖动：
+        // 前提是它们「有逻辑」—— 同父兄弟且不含 root / meta，见 multiDragGroup。
+        const multiPicked = c.multiSelected.size > 0;
+        const dragGroup = multiDragGroup(c, uid);
+        const dragDisabled = multiPicked && dragGroup === null;
         const selectedForDrag =
-            uid === c.selectedUid && c.multiSelected.size === 0;
+            dragGroup !== null || (!multiPicked && uid === c.selectedUid);
         // 复选框 / 链接 / 按钮要保留自己的默认行为（勾选、Ctrl+点击），
         // 不能为了拖节点把它们一起 preventDefault 掉。
         const interactiveTarget = !!target?.closest?.(
             'input, button, a, .cm-md-checkbox'
         );
-        if (selectedForDrag && !interactiveTarget) {
+        if (selectedForDrag && !interactiveTarget && !dragDisabled) {
             // 阻止浏览器在拖动前先开始拖选文字（pointerdown 的默认行为
             // 会派生出 mousedown → 选区）。单击（没移动）仍然走 pointerup
             // 的 onNodeClick，不受影响。
@@ -236,9 +277,11 @@ export function handlePointerDown(c: MapCanvas, event: PointerEvent) : void {
             kind: 'node',
             pointerId: event.pointerId,
             uid,
+            uids: dragGroup ?? [uid],
             startX: event.clientX,
             startY: event.clientY,
             moved: false,
+            dragDisabled,
             // 落在正文里 = 用户可能是想拖选文字；没按 Alt 时不启动节点拖动。
             // 已选中的节点例外：直接拖节点。
             fromContent:
@@ -350,28 +393,50 @@ export function handlePointerMove(c: MapCanvas, event: PointerEvent) : void {
     if (!c.drag) {
         if (Math.abs(dx) + Math.abs(dy) <= DRAG_THRESHOLD) return;
         pointer.moved = true;
+        // 多选不成立（跨父 / 含 root）：整组拖不了，也不要只拖按下点那一个
+        if (pointer.dragDisabled) return;
         // 从 CM 正文里按下：让浏览器/CodeMirror 完成文字拖选。
         // Alt+拖动是「我就是要挪这个节点」的显式覆盖。
         if (pointer.fromContent && !event.altKey) return;
-        const node = c.byUid.get(pointer.uid);
-        if (!node) {
+        const primary = c.byUid.get(pointer.uid);
+        if (!primary) {
+            c.pointer = null;
+            return;
+        }
+        // 多选整体拖动：整组节点一起跟着指针走（同父兄弟，握手时已校验）。
+        // 组里可能有节点暂时没挂载（视口外），照样进入拖动：落点排除与
+        // 写文档都按 uid 算，wrapper 不在就只移动模型坐标。
+        const nodes = pointer.uids
+            .map((uid) => c.byUid.get(uid))
+            .filter((node): node is MapNode => !!node);
+        if (nodes.length === 0) {
             c.pointer = null;
             return;
         }
         // 确认是拖节点而不是选文字，这时才捕获指针（见 handlePointerDown）
         c.capturePointer(event.pointerId);
         c.drag = {
-            uid: pointer.uid,
-            node,
+            uid: primary.uid,
+            uids: nodes.map((node) => node.uid),
+            nodes,
+            origins: new Map(
+                nodes.map(
+                    (node): [string, { x: number; y: number }] => [
+                        node.uid,
+                        { x: node.x, y: node.y },
+                    ]
+                )
+            ),
+            node: primary,
             startClientX: pointer.startX,
             startClientY: pointer.startY,
-            originX: node.x,
-            originY: node.y,
             candidate: null,
             pointerId: event.pointerId,
         };
-        c.refreshWrapperClasses(node);
-        node.wrapper?.classList.add('lwm-node-dragging');
+        for (const node of nodes) {
+            c.refreshWrapperClasses(node);
+            node.wrapper?.classList.add('lwm-node-dragging');
+        }
     }
     c.updateDrag(event);
 }
@@ -427,14 +492,17 @@ export function updateDrag(c: MapCanvas, event: PointerEvent) : void {
     if (!drag) return;
     const dx = (event.clientX - drag.startClientX) / c.zoom;
     const dy = (event.clientY - drag.startClientY) / c.zoom;
-    const wrapper = drag.node.wrapper;
-    if (wrapper) {
-        // 拖动中的节点自己有 will-change（独立合成层），小数平移会让
-        // Chromium 拿位图做双线性重采样、节点文字发糊；对齐设备像素后
-        // 拖动全程都是清晰的。只取整写进 CSS 的值，模型坐标不受影响。
-        const dpr = window.devicePixelRatio || 1;
-        const tx = Math.round((drag.originX + dx) * dpr) / dpr;
-        const ty = Math.round((drag.originY + dy) * dpr) / dpr;
+    // 拖动中的节点自己有 will-change（独立合成层），小数平移会让
+    // Chromium 拿位图做双线性重采样、节点文字发糊；对齐设备像素后
+    // 拖动全程都是清晰的。只取整写进 CSS 的值，模型坐标不受影响。
+    const dpr = window.devicePixelRatio || 1;
+    // 多选整体拖动：整组按同一个位移一起走，保持它们之间的相对位置
+    for (const node of drag.nodes) {
+        const wrapper = node.wrapper;
+        const origin = drag.origins.get(node.uid);
+        if (!wrapper || !origin) continue;
+        const tx = Math.round((origin.x + dx) * dpr) / dpr;
+        const ty = Math.round((origin.y + dy) * dpr) / dpr;
         // 仍写 2D，松手后 positionNode 会写回同一形式，不会闪一下。
         wrapper.style.transform = `translate(${tx}px, ${ty}px)`;
     }
@@ -456,7 +524,11 @@ export function updateDrag(c: MapCanvas, event: PointerEvent) : void {
 
     // 右侧快速卡片投放区：落在侧边上时不算树内落点，清掉高亮，
     // 松手转成卡片（见 finishDrag）。自动平移也停掉，别一边拖一边滚。
-    const overRail = c.options.isDragOverRail?.(event.clientX, event.clientY) ?? false;
+    // 多选整体拖动不支持转卡片（一张卡片塞不下整组语义），直接忽略投放区。
+    const overRail =
+        drag.uids.length > 1
+            ? false
+            : c.options.isDragOverRail?.(event.clientX, event.clientY) ?? false;
     if (overRail) {
         const previous = c.dropCandidate;
         c.dropCandidate = null;
@@ -605,12 +677,17 @@ function applyCandidate(c: MapCanvas, candidate: DropCandidate | null): void {
 export function updateDropCandidate(c: MapCanvas, clientX: number, clientY: number) : void {
     const drag = c.drag;
     if (!drag) return;
+    // 多选整体拖动：整组子树都不能当落点（包括落在组内任意一个节点上）
+    const excluded = new Set<string>();
+    for (const node of drag.nodes) {
+        for (const uid of collectSubtreeUids(node)) excluded.add(uid);
+    }
     const candidate = computeCandidate(
         c,
         clientX,
         clientY,
-        collectSubtreeUids(drag.node),
-        (parentUid) => canDrop(c, drag.uid, parentUid)
+        excluded,
+        (parentUid) => canDropGroup(c, drag.uids, parentUid)
     );
     drag.candidate = candidate;
     applyCandidate(c, candidate);
@@ -620,6 +697,13 @@ export function updateDropCandidate(c: MapCanvas, clientX: number, clientY: numb
 /** 类型规则交给上层（上层看得到 markdown 语义）。 */
 export function canDrop(c: MapCanvas, dragUid: string, parentUid: string) : boolean {
     return c.options.canDrop ? c.options.canDrop(dragUid, parentUid) : true;
+}
+
+
+/** 整组落点预校验；上层没提供 canDropGroup 时逐个退回 canDrop。 */
+export function canDropGroup(c: MapCanvas, dragUids: string[], parentUid: string) : boolean {
+    if (c.options.canDropGroup) return c.options.canDropGroup(dragUids, parentUid);
+    return dragUids.every((uid) => canDrop(c, uid, parentUid));
 }
 
 
@@ -725,8 +809,10 @@ export function handlePointerCancel(c: MapCanvas, event: PointerEvent) : void {
         c.dropCandidate = null;
         c.stopAutoPan();
         c.dropLine.style.display = 'none';
-        c.refreshWrapperClasses(drag.node);
-        c.positionNode(drag.node);
+        for (const node of drag.nodes) {
+            c.refreshWrapperClasses(node);
+            c.positionNode(node);
+        }
     }
     c.pointer = null;
     c.marqueeEl.style.display = 'none';
@@ -754,9 +840,11 @@ export function finishDrag(c: MapCanvas) : void {
     c.pointer = null;
     c.stopAutoPan();
     c.dropLine.style.display = 'none';
-    c.refreshWrapperClasses(drag.node);
     // 先回到布局位置：若上层 setData 复用同一 wrapper，起点就是正确的
-    c.positionNode(drag.node);
+    for (const node of drag.nodes) {
+        c.refreshWrapperClasses(node);
+        c.positionNode(node);
+    }
     if (drag.overRail) {
         // 拖到右侧快速卡片投放区：上层把节点转成卡片（坐标决定插入位置）
         c.options.onDropToRail?.(
@@ -767,6 +855,7 @@ export function finishDrag(c: MapCanvas) : void {
     } else if (candidate) {
         c.options.onDrop({
             dragUid: drag.uid,
+            dragUids: drag.uids,
             parentUid: candidate.parentUid,
             prevUid: candidate.prevUid,
             nextUid: candidate.nextUid,

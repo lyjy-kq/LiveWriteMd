@@ -46,6 +46,7 @@ import { createThemeExtension } from './extensions/theme';
 import { markdownKeymap } from './extensions/keymap.js';
 import { codeBlockSelectionPlugin } from './extensions/livePreview/decor/codeBlockSelection.js';
 import { createLivePreviewExtension } from './extensions/livePreview/index.js';
+import { autoDashListIndent } from '../editing/markdownLayout.js';
 // lineGutterGap 设置变化时，列表引导线装饰要按新横坐标重建
 import { tableRemeasureEffect } from './extensions/livePreview/state.js';
 import { gutterFold } from './extensions/gutterFold.js';
@@ -626,7 +627,7 @@ export class CodeMirrorEditor {
             effects: [
                 this.editableCompartment.reconfigure(EditorView.editable.of(editable)),
                 this.livePreviewCompartment.reconfigure(
-                    livePreview ? createLivePreviewExtension() : []
+                    livePreview ? [createLivePreviewExtension(), mode === 'live' ? autoDashListIndent : []] : []
                 ),
             ],
         });

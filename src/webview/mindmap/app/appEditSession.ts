@@ -77,18 +77,18 @@ export function startEdit(
         kind: node.kind,
         onCommit: (text) => app.finishEdit(session, text),
         // Shift+Enter（文本节点）= 提交当前项 + 新起一个同级节点：
-        // 先把当前格的编辑内容提交，再走工具条同一个 addSibling 通道
-        // （同级类型 / 缩进由 addSiblingNode 继承），commit() 会自动
-        // 选中新节点并进入编辑。
+        // 先提交当前节点，用更新后的树确定插入位置。
+        // commit() 会自动选中新节点并进入编辑。
         onShiftEnter: TEXT_NODE_KINDS.has(node.kind)
             ? () => {
                   app.finishEdit(session, display.getText());
-                  app.addSibling();
+                  if (!app.selectedUid || !app.currentTree) return;
+                  app.commit(addSiblingNode(app.markdown, app.currentTree, app.selectedUid));
               }
             : undefined,
         // 回车换行 / 自动折行让内容变高时撑高盒子。
         onDocChanged: () => app.scheduleGrowEditingNode(session),
-        // 选中一段文字 → 工具条出现「拆分到子节点」；塌回光标 → 收起来。
+        // 选中一段文字 → 工具条的两个拆分按钮可用；塌回光标 → 禁用。
         // 代码块还要顺带撑高：光标移进 / 移出围栏区域时，露出的源码行数
         // 会变（首尾围栏露出来就多两行），盒子不跟就会裁掉最后一行。
         onSelectionChange: () => {
@@ -155,13 +155,22 @@ export function startEdit(
         // 新建节点的占位文字整体选中：接着敲字就是替换，而不是接在
         // 「分支主题」后面。只认占位文字 —— 拆分到新节点时搬过来的
         // 是用户自己的文字，不要动它的选区（focusAt 落在文末即可）。
-        // 选区长度用 getText()（不含媒体节点的哨兵换行），避免把
-        // 结构性的末尾换行一起选中。
-        if (selectPlaceholder) {
+        //
+        // 不能按整段显示文档全选：标题的显示文档是 `# 分支主题`、列表是
+        // `- 分支主题` / `1. 分支主题`，全选会把结构前缀也选进去，一敲字
+        // 连 `#` / `-` 都被替换掉，节点类型就变了。这里只在文档里找到
+        // 占位文字本身的区间来选（哨兵换行在文末，天然落在选区之外）。
+        // 用节点自身文字判断是不是占位节点：标题 / 列表 / 段落的 node.text
+        // 都是去掉前缀后的正文，正好等于 NEW_NODE_TEXT。
+        if (selectPlaceholder && current.text === NEW_NODE_TEXT) {
             const text = display.getText();
-            if (text === NEW_NODE_TEXT) {
+            const from = text.indexOf(NEW_NODE_TEXT);
+            if (from >= 0) {
                 display.view.dispatch({
-                    selection: EditorSelection.single(0, text.length),
+                    selection: EditorSelection.single(
+                        from,
+                        from + NEW_NODE_TEXT.length
+                    ),
                 });
             }
         }
@@ -363,18 +372,15 @@ export function flushEditBeforeDestroy(app: MindMapApp) : void {
 
 
 /**
- * 刷新「拆分到子节点」按钮：备快照 + 按有无选区显隐。
+ * 刷新「拆分」的选区快照。
  *
  * 调用时机：编辑态选区变化（miniCm 的 onSelectionChange）、
- * 会话结束（清空）。选中文字 → 按钮出现；塌成光标 → 按钮消失。
+ * 会话结束（清空）。浮动工具栏（selectionToolbar）在导图模式下
+ * 读这份快照决定「拆分为子节点 / 兄弟节点」两个按钮是否可用 ——
+ * 旧的节点工具条拆分入口已经移除，不再有第二套按钮要显隐。
  */
 export function refreshSplitButton(app: MindMapApp) : void {
     app.splitCapture = app.captureSplitSelection();
-    // 整个「拆分」菜单（主按钮 + 二级菜单）一起显隐
-    const menu = app.toolbarEl?.querySelector<HTMLElement>(
-        '.lwm-tool-menu[data-menu="split"]'
-    );
-    if (menu) menu.style.display = app.splitCapture ? '' : 'none';
 }
 
 
@@ -386,8 +392,18 @@ export function captureSplitSelection(app: MindMapApp) : SplitCapture | null {
     if (!session || !TEXT_NODE_KINDS.has(session.kind)) return null;
     if (session.display.destroyed) return null;
     // 新建节点的占位文字是自动全选的，不是用户主动选的：
-    // 这时别弹「拆分」（把「分支主题」拆出去没有意义）
-    if (session.display.getText() === NEW_NODE_TEXT) return null;
+    // 这时别弹「拆分」（把「分支主题」拆出去没有意义）。
+    // 标题 / 列表的显示文档带 `# ` / `- ` 前缀，不能拿整段文档和占位
+    // 文字直接比；改成看节点模型（node.text 是去掉前缀后的正文）是不是
+    // 占位文字，同时确认编辑内容还没被改过 —— 用户真动手改过之后，
+    // 再选中文字就应该正常出现拆分入口。
+    const node = app.canvas.getNode(session.uid);
+    if (
+        node?.text === NEW_NODE_TEXT &&
+        session.display.getText() === session.initialText
+    ) {
+        return null;
+    }
     const sel = session.display.view.state.selection.main;
     if (sel.empty) return null;
     const text = session.display.view.state
@@ -406,7 +422,11 @@ export function captureSplitSelection(app: MindMapApp) : SplitCapture | null {
 
 
 /**
- * 「拆分到子节点」：把编辑态选中的文字从当前节点剪掉，作为新子节点的内容。
+ * 拆分：把编辑态选中的文字从当前节点剪掉，作为新节点的内容。
+ *
+ * 两个入口共用这套流程，只有 placement 不同：
+ * - 「拆分为子节点」→ child；
+ * - 「拆分为兄弟节点」→ sibling（当前节点后面的同级节点）。
  *
  * 为什么要捕获而不是点菜单时再读选区：点击菜单按钮必然让编辑区
  * **失焦**，而 mini-CM 的 blur 处理器会立刻提交编辑会话 ——

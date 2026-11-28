@@ -275,6 +275,12 @@ export const NODE_CONTENT_CSS = `
     margin: 4px 8px;
     background: var(--vscode-widget-border, #454545);
 }
+/* 「切换模式」的一级行和浮层不是 button，拿不到上面 12px 的按钮字号；
+   不补这一条的话，同一个菜单里会一大一小 */
+.lwm-context-menu .lwm-mode-switch,
+.lwm-context-menu .lwm-mode-switch-panel {
+    font-size: 12px;
+}
 /* 画布上的临时提示（如导出失败） */
 .lwm-perf-notice {
     position: absolute;

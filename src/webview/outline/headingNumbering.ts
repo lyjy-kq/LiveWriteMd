@@ -18,6 +18,7 @@
  * - 英文字母：`A`、`a`、`1.A`（超过 Z 自动进位成 `AA`）
  * - 罗马数字：`I`、`IV`、`i`、`Ⅰ`、`Ⅻ`
  * - 带圈 / 括号：`①`、`㈠`、`（一）`、`(1)`、`1)`、`一、`
+ * - 题号：`Q6.`、`Q6.1.`
  *
  * ## 三条业务规则（用户原话整理）
  *
@@ -124,15 +125,21 @@ export function buildHeadingUnnumberEdits(content: string): HeadingEdit[] {
         if (lineEnd === -1) lineEnd = content.length;
         const text = content.slice(heading.contentFrom, lineEnd).replace(/\r$/, '');
 
-        const parsed = parseNumbering(text);
-        if (!parsed) continue;
+        let prefixEnd = 0;
+        for (;;) {
+            const parsed = parseNumbering(text.slice(prefixEnd));
+            // 「三、 Q6. 标题」可一次清掉两层；首个编号之后仅识别题号，避免误删正文开头的数字或缩写。
+            if (!parsed || (prefixEnd > 0 && !/^[Qq]$/.test(parsed.format.open))) break;
+            prefixEnd += parsed.length;
+            prefixEnd += text.slice(prefixEnd).match(/^[ \t\u3000]+/)?.[0].length ?? 0;
+        }
+        if (prefixEnd === 0) continue;
 
         // 摘掉编号以及编号后的空白（范围必须含空白，否则空白会被留下来）。
         // 正文在范围之外原样保留，所以 insert 是空串——写成正文会重复一遍。
-        const spaceRun = text.slice(parsed.length).match(/^[ \t]+/)?.[0].length ?? 0;
         edits.push({
             from: heading.contentFrom,
-            to: heading.contentFrom + parsed.length + spaceRun,
+            to: heading.contentFrom + prefixEnd,
             insert: '',
         });
     }

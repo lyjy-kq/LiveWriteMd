@@ -10,7 +10,7 @@ import { insertBlockLines, insertHeadingAt, insertHeadingAtEnd, insertListItem, 
 import { isMediaKind } from './rename.js';
 import { EditResult, NEW_NODE_TEXT, findNodeByUid, rangeOf } from './shared.js';
 import { normalizeNestedListIndent } from '../treeBuilder.js';
-import type { MindMapTreeNode, NodeLineRange } from '../types.js';
+import type { MindMapNodeKind, MindMapTreeNode, NodeLineRange } from '../types.js';
 
 
 /**
@@ -143,7 +143,7 @@ export function addSiblingNode(
         return { text: markdown };
     }
     const node = found.node;
-    // 媒体节点不支持「新增兄弟」（无法凭空造一个代码块/表格/图片，工具条也已禁用）
+    // 编辑态的同形态插入不从媒体块推断新节点类型。
     if (isMediaKind(node.data._kind)) return { text: markdown };
     const lines = markdown.split('\n');
     // 与 addChildNode 同理：兄弟的缩进必须跟 treeBuilder 归一化后的树一致
@@ -199,7 +199,13 @@ export type NewNodeSpec =
     | { type: 'table'; rows: number; cols: number };
 
 
-/** 工具条「添加子节点 / 添加兄弟」的通用插入。 */
+/** 文件名根节点和文档元数据都没有可插入的兄弟节点。 */
+export function canAddSibling(kind: MindMapNodeKind): boolean {
+    return kind !== 'root' && kind !== 'meta';
+}
+
+
+/** 菜单与选中态 Enter 共用的节点插入。 */
 export function addNode(
     markdown: string,
     tree: MindMapTreeNode,
@@ -216,7 +222,7 @@ export function addNode(
     if (placement === 'child' && (targetKind === 'meta' || isMediaKind(targetKind))) {
         return { text: markdown };
     }
-    if (placement === 'sibling' && targetKind === 'root') return { text: markdown };
+    if (placement === 'sibling' && !canAddSibling(targetKind)) return { text: markdown };
     const parent = placement === 'child' ? target : found.parent;
     if (!parent) return { text: markdown };
 

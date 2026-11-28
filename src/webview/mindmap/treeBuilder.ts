@@ -17,6 +17,8 @@
 import { GFM } from '@lezer/markdown';
 import type { SyntaxNode } from '@lezer/common';
 import { tunedMarkdownLanguage } from '../codemirror/extensions/markdownParser.js';
+import { collectAtxHeadingNumbers } from '../codemirror/extensions/livePreview/headingPrefixes.js';
+import { collectDashListNumbers } from '../codemirror/extensions/livePreview/listPrefixes.js';
 import { maskQuickCardLines } from './edit/staging.js';
 import type {
     MindMapNodeKind,
@@ -38,7 +40,9 @@ interface BuildNode {
     text: string;
     note?: string;
     headingLevel?: number;
+    headingNumber?: string;
     listOrdered?: boolean;
+    listNumber?: string;
     /** 代码块节点的语言标识。 */
     language?: string;
     /** 图片节点地址 / 替代文本。 */
@@ -71,6 +75,7 @@ export function buildMindMapTree(markdown: string, fileName: string): MindMapTre
     // 文本切片、回写逻辑全部照旧；卡片内容也不会和相邻段落并成一块。
     const doc = maskQuickCardLines(normalizeNestedListIndent(raw));
     const tree = mindmapParser.parse(doc);
+    const listNumbers = collectDashListNumbers(tree, (from, to) => doc.slice(from, to));
     const lines = collectLineStarts(doc);
     const lineOf = (pos: number): number => positionToLine(lines, pos);
 
@@ -86,6 +91,9 @@ export function buildMindMapTree(markdown: string, fileName: string): MindMapTre
     const headingStack: Array<{ level: number; node: BuildNode }> = [];
 
     const frontMatterEndLine = detectFrontMatterEndLine(doc);
+    const headingNumbers = collectAtxHeadingNumbers(
+        tree, (from, to) => doc.slice(from, to), lines[frontMatterEndLine + 1] ?? doc.length
+    );
 
     /** 当前块级内容的挂载点：有标题挂标题，否则挂虚拟根。 */
     const currentParent = (): BuildNode =>
@@ -351,7 +359,8 @@ export function buildMindMapTree(markdown: string, fileName: string): MindMapTre
             extractHeadingText(doc, node),
             lineOf(node.from),
             headingExtraEndLine.get(node) ?? lineOf(node.to - 1),
-            level
+            level,
+            headingNumbers.get(node.from)
         );
     }
 
@@ -360,7 +369,8 @@ export function buildMindMapTree(markdown: string, fileName: string): MindMapTre
         text: string,
         fromLine: number,
         toLine: number,
-        level: number
+        level: number,
+        headingNumber?: string
     ): void {
         while (
             headingStack.length > 0 &&
@@ -373,6 +383,7 @@ export function buildMindMapTree(markdown: string, fileName: string): MindMapTre
             kind: 'heading',
             text,
             headingLevel: level,
+            headingNumber,
             ownFromLine: fromLine,
             ownToLine: toLine,
             children: [],
@@ -402,6 +413,7 @@ export function buildMindMapTree(markdown: string, fileName: string): MindMapTre
             kind: 'list',
             text: '',
             listOrdered: ordered,
+            listNumber: listNumbers.get(itemNode.from),
             ownFromLine: lineOf(itemNode.from),
             ownToLine: lineOf(itemNode.from),
             children: [],
@@ -523,7 +535,9 @@ function finalize(root: BuildNode): MindMapTreeNode {
         };
         if (node.note !== undefined) payload.note = node.note;
         if (node.headingLevel !== undefined) payload._headingLevel = node.headingLevel;
+        if (node.headingNumber !== undefined) payload._headingNumber = node.headingNumber;
         if (node.listOrdered !== undefined) payload._listOrdered = node.listOrdered;
+        if (node.listNumber !== undefined) payload._listNumber = node.listNumber;
         if (node.language !== undefined) payload._language = node.language;
         if (node.imageUrl !== undefined) payload._imageUrl = node.imageUrl;
         if (node.imageAlt !== undefined) payload._imageAlt = node.imageAlt;

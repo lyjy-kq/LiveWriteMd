@@ -46,6 +46,7 @@ import {
     lineForceEffect,
 } from '../state.js';
 import { tableBlockAt } from '../table/tableCellSelection.js';
+import { indentPosAtCoords } from './indentHitTest.js';
 
 /**
  * 「有自己的点击语义、整行待选不能打扰」的 widget 元素选择器。
@@ -390,6 +391,8 @@ function robustPosAtCoords(
     clientX: number,
     clientY: number
 ): number {
+    const indent = indentPosAtCoords(view, clientX, clientY);
+    if (indent !== null) return indent;
     const native = nativeCaretPos(view, clientX, clientY);
     if (native !== null) return native;
     return view.posAtCoords({ x: clientX, y: clientY }) ?? 0;
@@ -413,7 +416,7 @@ function robustPosAtCoords(
 export function nativeAnchoredMouseSelection() {
     return EditorView.mouseSelectionStyle.of((view, event) => {
         // 只接管左键单击（detail=1）；双击/三击交回默认
-        if (event.button !== 0 || event.detail !== 1) return null;
+        if (event.button !== 0 || event.detail !== 1 || (event.altKey && event.shiftKey)) return null;
         if (!view.state.facet(EditorView.editable)) return null;
 
         // 先按原生 hit-test 拿到点击位置
@@ -425,7 +428,10 @@ export function nativeAnchoredMouseSelection() {
 
         const line = view.state.doc.lineAt(startPos);
         // 没有行内元素的行：默认算法无歧义，不接管
-        if (!lineHasInlineMarkup(view.state, syntaxTree(view.state), line)) return null;
+        const node = view.domAtPos(startPos).node;
+        const row = (node instanceof Element ? node : node.parentElement)?.closest('.cm-line');
+        if (!row?.querySelector('.cm-md-indent-space') &&
+            !lineHasInlineMarkup(view.state, syntaxTree(view.state), line)) return null;
 
         // 拖拽起点（会随文档编辑映射）与选区快照（Shift 扩展用）
         let anchorPos = startPos;

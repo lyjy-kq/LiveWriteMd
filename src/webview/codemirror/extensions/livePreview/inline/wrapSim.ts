@@ -1,110 +1,132 @@
-/**
- * WrapSim —— CJK 折行模拟器（从 openWrap.ts 拆出）。
- *
- * 在离屏容器里用探针 span 模拟「给定宽度下这段文本怎么折行」，
- * 一次跨行补偿共三个模拟器（选档 / 斜率 / 验证），共 3 次。
- *
- * @module webview/codemirror/extensions/livePreview/wrapSim
- */
+import { appendInlineMeasureParts, type InlineMeasurePart } from '../decor/layoutMetrics.js';
+import type { InlineLayout } from './openScale.js';
 
-import type { ISegment, ILineGeometry, IProbeRead } from './openWrap.js';
+interface Fragment {
+    left: number;
+    right: number;
+    top: number;
+    height: number;
+}
 
-/**
- * 折行模拟器：往一个隐藏容器里登记「前缀段 + 探针」的模拟行，一次性读出
- * 全部探针的「行数 + 末行右端」。
- *
- * 容器的折行三件套 `white-space: break-spaces; word-break: break-word;
- * overflow-wrap: anywhere` 与 CodeMirror `lineWrapping` 挂在 `.cm-content`
- * 上的逐字相同（已从 @codemirror/view 源码核对），同样的字符序列、同样的宽度，
- * 浏览器给出的断点就是正文里真实的断点。
- *
- * 和 layoutMetrics.MeasureBatch 一样，**所有块挂完才读一次**：中途每读一次
- * 都会强制一次布局。一个模拟器从建到拆恰好一次强制布局，
- * 一次跨行补偿共三个模拟器（选档 / 斜率 / 验证），共 3 次。
- */
-export class WrapSim {
-    private box: HTMLDivElement;
-    private probes: HTMLSpanElement[] = [];
+export interface WrapRead {
+    height: number;
+    segments: Fragment[][];
+    textFragments: Map<number, TextFragment[]>;
+}
 
-    /**
-     * @param width - 一行的折行宽度（px）
-     */
-    constructor(width: number) {
-        const box = document.createElement('div');
-        box.style.cssText =
-            'position:absolute;left:-99999px;top:0;visibility:hidden;pointer-events:none;' +
-            'contain:layout style;' +
-            `width:${width.toFixed(2)}px;white-space:break-spaces;word-break:break-word;overflow-wrap:anywhere;`;
-        box.setAttribute('aria-hidden', 'true');
-        this.box = box;
-    }
+interface TextFragment {
+    from: number;
+    width: number;
+}
 
-    /**
-     * 登记一块模拟行：前缀各段在前、探针在后（探针就是要量的那一段）。
-     *
-     * @param segments - 前缀的渲染态分段（可为空，元素在行首时）
-     * @param probeText - 待量的文字
-     * @param probeCss - 探针的字体样式（fontSpec 拼的，可附加字距）
-     * @param geom - 本块的行几何（内容宽 + 左右内边距）；不同上下文（引用更窄、
-     *               带 border）不同，传入则让块完全复刻行盒；不传用容器默认
-     * @returns 探针下标，flush() 之后按它取读数
-     */
-    add(
-        segments: ISegment[],
-        probeText: string,
-        probeCss: string,
-        geom?: ILineGeometry
-    ): number {
-        const block = document.createElement('div');
-        if (geom) {
-            // border-box 宽 = 内容宽 + 左右内边距；用 padding 复刻 border 空间
-            block.style.boxSizing = 'border-box';
-            block.style.paddingLeft = `${geom.insetL.toFixed(2)}px`;
-            block.style.paddingRight = `${geom.insetR.toFixed(2)}px`;
-            block.style.width = `${(geom.width + geom.insetL + geom.insetR).toFixed(2)}px`;
-            if (geom.hang > 0) {
-                // 复刻列表行的悬挂缩进：padding 已含 marker 列偏移（insetL 是从
-                // 真实 .cm-line 量的），text-indent 只把首行拉回 —— 首行保持满宽，
-                // 续行从 marker 列开始折，折行点才与真实行一致
-                block.style.textIndent = `${(-geom.hang).toFixed(2)}px`;
-            }
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/** 从浏览器已经排好的文本中反查换行点，按字素切分以免拆开组合字符。 */
+function lineStartOffsets(range: Range, text: Text, lineCount: number): number[] {
+    const starts = [0];
+    if (lineCount <= 1) return starts;
+    const offsets = Array.from(graphemes.segment(text.data), ({ index }) => index);
+    offsets.push(text.length);
+    let start = 0;
+    for (let line = 0; line < lineCount - 1; line++) {
+        let low = start + 1;
+        let high = offsets.length - 1;
+        // 给范围逐渐加字，最后一个仍留在本行的字就是这段的末尾。
+        while (low < high) {
+            const middle = Math.ceil((low + high) / 2);
+            range.setEnd(text, offsets[middle]);
+            if (range.getClientRects().length <= line + 1) low = middle;
+            else high = middle - 1;
         }
-        for (const seg of segments) {
-            const span = document.createElement('span');
-            span.style.cssText = seg.css;
-            span.textContent = seg.text;
-            block.appendChild(span);
-        }
-        const probe = document.createElement('span');
-        probe.style.cssText = probeCss;
-        probe.textContent = probeText;
-        block.appendChild(probe);
-        this.box.appendChild(block);
-        this.probes.push(probe);
-        return this.probes.length - 1;
+        if (low >= offsets.length - 1) return [];
+        starts.push(offsets[low]);
+        start = low;
     }
+    return starts;
+}
 
-    /**
-     * 挂上 DOM、一次性读出全部探针的读数，再拆掉（一次强制布局）。
-     *
-     * 行数读数 = `getClientRects()` 的矩形个数：无双向文字的内联 span
-     * 恰好每个视觉行一个矩形；末行右端 = 最后一个矩形的右缘（相对容器左缘）。
-     *
-     * @returns 与登记顺序一一对应的读数；探针读不到（空矩形）时该位为 null
-     */
-    flush(): Array<IProbeRead | null> {
-        const host = document.body;
-        if (!host) return this.probes.map(() => null);
-        host.appendChild(this.box);
-        const originX = this.box.getBoundingClientRect().left;
-        const reads = this.probes.map((probe) => {
-            const rects = probe.getClientRects();
-            if (rects.length === 0) return null;
-            const last = rects[rects.length - 1];
-            return { lines: rects.length, endX: last.right - originX };
+function measureTextFragments(
+    element: Element,
+    fragments: Fragment[],
+    sourceOffsets: Map<Text, number>,
+    top: number
+): TextFragment[] {
+    const starts = fragments.map(() => Number.POSITIVE_INFINITY);
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    for (let text = walker.nextNode() as Text | null; text; text = walker.nextNode() as Text | null) {
+        const sourceFrom = sourceOffsets.get(text);
+        if (sourceFrom === undefined) continue;
+        range.selectNodeContents(text);
+        const rects = Array.from(range.getClientRects());
+        if (!rects.length) continue;
+        const offsets = lineStartOffsets(range, text, rects.length);
+        if (offsets.length !== rects.length) return [];
+        rects.forEach((rect, index) => {
+            // 同一视觉行内可混排字号不同的文字。用片段中心匹配所在行。
+            const center = rect.top - top + rect.height / 2;
+            let closest = 0;
+            let distance = Number.POSITIVE_INFINITY;
+            fragments.forEach((fragment, row) => {
+                const gap = Math.abs(center - fragment.top - fragment.height / 2);
+                if (gap < distance) {
+                    closest = row;
+                    distance = gap;
+                }
+            });
+            starts[closest] = Math.min(starts[closest], sourceFrom + offsets[index]);
         });
-        this.box.remove();
-        this.probes = [];
-        return reads;
+    }
+    if (starts.some((start, index) => !Number.isFinite(start) || (index > 0 && start <= starts[index - 1]))) return [];
+    return fragments.map((fragment, index) => ({ from: starts[index], width: fragment.right - fragment.left }));
+}
+
+/** 批量排完整的逻辑行，记录每段在各个视觉行里的位置。 */
+export class WrapSim {
+    private readonly host = document.createElement('div');
+    private readonly rows: Array<{ row: HTMLElement; trackText?: number[]; sourceOffsets: Map<Text, number> }> = [];
+
+    constructor() {
+        this.host.style.cssText = 'position:absolute;left:-9999px;top:0;visibility:hidden;pointer-events:none;contain:layout style';
+        this.host.setAttribute('aria-hidden', 'true');
+    }
+
+    add(layout: InlineLayout, segments: InlineMeasurePart[][], trackText?: number[]): number {
+        const row = document.createElement('div');
+        row.style.cssText = `${layout.rowCss};box-sizing:content-box;width:${layout.width}px;padding:0;border:0`;
+        const sourceOffsets = new Map<Text, number>();
+        appendInlineMeasureParts(row, segments.map((parts) => ({ parts })), trackText?.length ? sourceOffsets : undefined);
+        this.host.appendChild(row);
+        this.rows.push({ row, trackText, sourceOffsets });
+        return this.rows.length - 1;
+    }
+
+    flush(): WrapRead[] {
+        if (this.rows.length === 0) return [];
+        document.body.appendChild(this.host);
+        try {
+            return this.rows.map(({ row, trackText, sourceOffsets }) => {
+                const bounds = row.getBoundingClientRect();
+                const segments = Array.from(row.children, (segment) =>
+                    Array.from(segment.getClientRects(), (rect) => ({
+                        left: rect.left - bounds.left,
+                        right: rect.right - bounds.left,
+                        top: rect.top - bounds.top,
+                        height: rect.height,
+                    })).filter((rect) => rect.right !== rect.left)
+                );
+                const textFragments = new Map<number, TextFragment[]>();
+                for (const index of trackText ?? []) {
+                    if (segments[index].length) {
+                        textFragments.set(index, measureTextFragments(row.children[index], segments[index], sourceOffsets, bounds.top));
+                    }
+                }
+                return { height: bounds.height, segments, textFragments };
+            });
+        } finally {
+            this.host.remove();
+            this.rows.length = 0;
+            this.host.replaceChildren();
+        }
     }
 }

@@ -56,8 +56,14 @@ import { setData as setDataImpl } from './setData.js';
 
 /** 拖动落点。 */
 export interface DropPayload {
-    /** 被拖动的节点 uid。 */
+    /** 被拖动的节点 uid（多选整体拖动时是按下点那个）。 */
     dragUid: string;
+    /**
+     * 整组被拖动的节点 uid（多选整体拖动）。
+     *
+     * 缺省 / 长度 1 = 普通单节点拖动；长度 ≥ 2 时上层按同父兄弟整组移动。
+     */
+    dragUids?: string[];
     /** 新父节点 uid。 */
     parentUid: string;
     /** 插到该兄弟之后（null = 插到最前 / 作为子节点追加）。 */
@@ -88,11 +94,11 @@ export interface MapCanvasOptions {
     /**
      * Ctrl / Cmd 按下、开始一轮多选手势（框选或 Ctrl 点选）时调用。
      *
-     * 上层负责清掉**上一次**多选留下的框和节点选中态：一次新的 Ctrl 手势
-     * 应该从空集合开始，否则旧的选中框会一直挂在那里，用户分不清哪些
-     * 是这一轮选的。
+     * 上层负责清掉**上一次**多选留下的框和节点选中态 —— 但只在从空白处
+     * 开始框选时（clearPrevious = true）才清：Ctrl 点节点是「加选 / 减选」，
+     * 清掉集合会让多选永远只剩最后一个节点。
      */
-    onMultiGestureStart?(): void;
+    onMultiGestureStart?(clearPrevious: boolean): void;
     /** 展开按钮被点击（expanded = 新状态；recursive = Ctrl 点整棵子树）。 */
     onExpandChange(uid: string, expanded: boolean, recursive: boolean): void;
     /** 拖动结束且落点合法。 */
@@ -113,6 +119,14 @@ export interface MapCanvasOptions {
     onViewChange(): void;
     /** 落点预校验（类型规则由上层决定；返回 false 不高亮）。 */
     canDrop?(dragUid: string, parentUid: string): boolean;
+    /**
+     * 多选整体拖动的落点预校验。
+     *
+     * 传入整组 uid：组内每个节点都得能落到目标父节点下，并且组内节点必须
+     * 是同一个父节点的兄弟（「有逻辑」才允许整体拖动）。
+     * 缺省时退化成逐个调用 {@link canDrop}。
+     */
+    canDropGroup?(dragUids: string[], parentUid: string): boolean;
     /**
      * 外部内容（快速卡片）落点预校验：父节点能不能收下它。
      *
@@ -167,9 +181,22 @@ type PointerState =
           kind: 'node';
           pointerId: number;
           uid: string;
+          /**
+           * 这次手势要一起拖的节点 uid。
+           *
+           * 普通拖动只有按下点自己；多选整体拖动时是整组（同父兄弟）。
+           */
+          uids: string[];
           startX: number;
           startY: number;
           moved: boolean;
+          /**
+           * 多选状态不成立（选中的节点不是同父兄弟 / 含 root）时禁止拖动。
+           *
+           * 用户明确要求「只有它们之间有逻辑才行」：不能整体拖时也不要偷偷
+           * 只拖按下点那一个，否则看起来像整组移动失败。
+           */
+          dragDisabled: boolean;
           /** 按下点是否落在 CM 正文里（决定拖动时是选文字还是拖节点）。 */
           fromContent: boolean;
           event: PointerEvent;
@@ -204,13 +231,17 @@ export interface DropCandidate {
 
 /** 拖动状态。 */
 interface DragState {
+    /** 按下点所在节点（多选整体拖动时的「主节点」）。 */
     uid: string;
+    /** 这次一起拖的整组节点 uid（普通拖动只有一个）。 */
+    uids: string[];
+    /** 整组节点（含主节点，按按下时的可见模型取）。 */
+    nodes: MapNode[];
+    /** 每个节点拖动开始时的世界坐标。 */
+    origins: Map<string, { x: number; y: number }>;
     node: MapNode;
     startClientX: number;
     startClientY: number;
-    /** 节点在拖动开始时的世界坐标。 */
-    originX: number;
-    originY: number;
     candidate: DropCandidate | null;
     pointerId: number;
     /**

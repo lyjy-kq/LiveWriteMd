@@ -45,7 +45,8 @@ export function refreshWrapperClasses(c: MapCanvas, node: MapNode | undefined | 
     if (c.searchCurrent === node.uid) classes.push('lwm-search-current');
     // 内链跳转后的 1 秒高亮
     if (c.flashUid === node.uid) classes.push('lwm-node-flash');
-    if (c.drag?.uid === node.uid) classes.push('lwm-node-dragging');
+    // 拖动外观：多选整体拖动时整组节点一起高亮
+    if (c.drag?.uids.includes(node.uid)) classes.push('lwm-node-dragging');
     if (c.dropCandidate?.targetUid === node.uid) classes.push('lwm-node-drop-target');
     // 属性值没变就不写：每次 setData / relayout 都会把整棵树刷一遍，
     // 几百个节点重复写 className / dataset / 自定义属性会让样式系统
@@ -98,12 +99,15 @@ export function ensureContent(c: MapCanvas, node: MapNode) : void {
     const wrapper = node.wrapper;
     if (!wrapper) return;
     const { doc, sentinel } = c.options.computeDoc(node);
+    const headingNumber = node.kind === 'heading' ? node.data._headingNumber ?? null : null;
 
     const entry = c.displays.get(node.uid);
     if (entry) {
         if (
             entry.display.sourceDoc === doc &&
-            entry.display.sentinel === sentinel
+            entry.display.sentinel === sentinel &&
+            entry.display.headingNumber === headingNumber &&
+            entry.display.listNumbers?.get(0) === node.data._listNumber
         ) {
             entry.node = node;
             entry.nodeRef.current = node;
@@ -185,6 +189,8 @@ export function createDisplay(c: MapCanvas, node: MapNode) : void {
     const nodeRef = { current: node };
     const display = createNodeDisplay({
         doc,
+        headingNumber: node.kind === 'heading' ? node.data._headingNumber ?? null : null,
+        listNumbers: node.data._listNumber ? new Map([[0, node.data._listNumber]]) : undefined,
         sentinel,
         theme: c.options.getTheme(),
         codeLanguages: c.options.codeLanguages,
@@ -470,8 +476,9 @@ export function settleMounted(c: MapCanvas) : void {
     const targets: MapNode[] = [];
     const previous = new Map<MapNode, { width: number; height: number }>();
     const consider = (node: MapNode): void => {
-        // 编辑中的节点不能动（重测会把 DOM 挪进离屏层，打断输入）
-        if (node.uid === c.editingUid || c.drag?.uid === node.uid) return;
+        // 编辑中的节点不能动（重测会把 DOM 挪进离屏层，打断输入）；
+        // 拖动中的整组节点也不能动（多选整体拖动时每个成员都在跟着指针走）
+        if (node.uid === c.editingUid || (c.drag?.uids.includes(node.uid) ?? false)) return;
         if (!measureOffscreen && node.wrapper?.parentElement !== c.nodeLayer) return;
         if (!node.wrapper) return;
         targets.push(node);

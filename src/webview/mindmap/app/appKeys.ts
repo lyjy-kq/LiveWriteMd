@@ -8,7 +8,7 @@
 
 import type { MindMapApp } from '../mindmapApp.js';
 import { toggleBold, toggleInlineCode, toggleItalic } from '../../codemirror/extensions/keymap.js';
-import { addChildNode } from '.././edit/add.js';
+import { canAddSibling } from '../edit/add.js';
 import { isMediaKind } from '.././edit/rename.js';
 
 
@@ -16,7 +16,7 @@ import { isMediaKind } from '.././edit/rename.js';
 // 键盘 / 浮层
 // ==================================================================
 
-/** 导图内快捷键：Ctrl+S、Ctrl+Z/Y、Ctrl+F/H、Tab、Enter、F2、Delete。 */
+/** 导图内快捷键：Ctrl+S、Ctrl+A 全选、Ctrl+C/X/V、Ctrl+Z/Y、Ctrl+F/H、Tab、Enter、F2、Delete。 */
 export function handleWindowKeyDown(app: MindMapApp, event: KeyboardEvent): void {
     if (!app.active) return;
     const key = event.key.toLowerCase();
@@ -56,6 +56,15 @@ export function handleWindowKeyDown(app: MindMapApp, event: KeyboardEvent): void
     }
 
     if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+        // Ctrl/Cmd+A：全选导图节点（含根节点 / 文件名）。
+        // 不加 Shift 判定会把 Ctrl+Shift+A 也吞掉，所以只认无 Shift 的组合。
+        // 编辑会话 / 快速卡片 / 输入框在前面已经 return，文本级全选不受影响。
+        if (key === 'a' && !event.shiftKey) {
+            event.preventDefault();
+            event.stopPropagation();
+            app.selectAllNodes();
+            return;
+        }
         if (key === 'f') {
             event.preventDefault();
             event.stopPropagation();
@@ -111,6 +120,17 @@ export function handleWindowKeyDown(app: MindMapApp, event: KeyboardEvent): void
             return;
         }
     }
+    // 多选集合非空时 Delete / Backspace 直接走批量删除。
+    // 必须排在「没有 selectedUid 就 return」之前：Ctrl+A 全选只设置多选集合
+    // （没有单选锚点），否则全选之后按 Delete 会毫无反应。
+    if (
+        (event.key === 'Delete' || event.key === 'Backspace') &&
+        app.multiSelected.size > 0
+    ) {
+        event.preventDefault();
+        app.deleteSelected();
+        return;
+    }
     if (!app.selectedUid) return;
     const node = app.canvas.getNode(app.selectedUid);
     if (!node) return;
@@ -120,17 +140,9 @@ export function handleWindowKeyDown(app: MindMapApp, event: KeyboardEvent): void
     if (event.key === 'Tab' && kind !== 'meta' && !media) {
         event.preventDefault();
         app.addChild();
-    } else if (
-        event.key === 'Enter' &&
-        // 段落与引用不加兄弟节点（文本类叶节点，直接编辑内容即可）
-        kind !== 'para' &&
-        kind !== 'quote' &&
-        kind !== 'meta' &&
-        kind !== 'root' &&
-        !media
-    ) {
+    } else if (event.key === 'Enter' && canAddSibling(kind)) {
         event.preventDefault();
-        app.addSibling();
+        app.addQuick('sibling');
     } else if (event.key === 'F2') {
         event.preventDefault();
         app.startEdit(app.selectedUid);

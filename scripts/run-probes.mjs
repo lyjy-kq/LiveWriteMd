@@ -54,6 +54,33 @@ const PROBES = [
         expect: ['selected=true', 'dragging=true'],
     },
     {
+        // 节点移动：段落/引用可拖到任意位置 + 多选同父兄弟整体移动
+        name: 'mapMoveProbe',
+        expect: [
+            'A1 段落→列表下方: PASS',
+            'A2 段落→段落上（升级列表项）: PASS',
+            'A3 段落→标题下: PASS',
+            'A4 引用→段落下方: PASS','A5 缩进段落→标题下（去缩进）: PASS',
+            'B1 多选列表整体移动: PASS',
+            'B2 多选标题整体移动: PASS',
+            'B3 多选段落整体移动: PASS',
+            'B4 非相邻多选（文档序）: PASS',
+        ],
+        forbid: ['FAIL'],
+    },
+    {
+        // 多选整体拖动 + 段落拖动的真实指针通道
+        name: 'mapMultiDragProbe',
+        expect: [
+            'multi size=2',
+            'dragging 一=true 二=true',
+            'cross-parent: size=2 dragging=false',
+            'para dragging=true',
+            'VERDICT PASS',
+        ],
+        forbid: ['FAIL'],
+    },
+    {
         name: 'mapDeleteMenuProbe',
         expect: [
             // 菜单多了「删除标题格式」；标题现在允许「只删除自己」（同级列表接替）
@@ -71,6 +98,8 @@ const PROBES = [
             'paste: delta=1 hasA1=true hasB=true jia=true',
             'cut: delta=1 removedB=true',
             'ctrl+v: restoredB=true',
+            'ctrl+a: bar=true count=删除 7 项',
+            'ctrl+a+copy: heading="# clipboard-probe" hasRoot=true hasA1=true hasJia=true',
         ],
         forbid: ['MISSING'],
     },
@@ -217,6 +246,17 @@ const PROBES = [
             'overflow offenders: (none)',
         ],
         forbid: ['withinCap=false'],
+    },
+    {
+        // 表格右键增删行列：编辑态下点菜单项不能先失焦提交、把选区复位
+        // 到文末（否则命令读到的位置已经在表格外，静默不生效）。
+        name: 'mapTableMenuProbe',
+        expect: [
+            'A delete-row: edited=true rowGone=true',
+            'B view: sessionKept=true rowGoneInView=true',
+            'B delete-row: edited=true rowGone=true',
+        ],
+        forbid: ['FAIL'],
     },
 ];
 

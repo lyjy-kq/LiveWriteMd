@@ -14,20 +14,16 @@
 import type { LanguageDescription } from '@codemirror/language';
 import { EditorSelection } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
-import type { ThemeType } from '../../shared/types.js';
+import type { EditorMode, ThemeType } from '../../shared/types.js';
 import type { SettingValue } from '../../shared/settings/index.js';
 import {
     toggleBold,
     toggleInlineCode,
     toggleItalic,
 } from '../codemirror/extensions/keymap.js';
-// 表格右键菜单复用 live 模式的那一套：菜单项文案 + 落格解析 + 增删行列命令
-import { TABLE_MENU_ITEMS } from '../editing/editorContextMenu.js';
-import { cellAt } from '../codemirror/extensions/livePreview/table/tableCellSelection.js';
-import { splitRowText } from '../codemirror/extensions/livePreview/table/tableDetect.js';
-import {
-    runTableCommand,
-    type TableCommand,
+// 表格右键菜单复用 live 模式的那一套：落格解析 + 增删行列命令
+import type {
+    TableCommand,
 } from '../codemirror/extensions/livePreview/table/tableCommands.js';
 import type { NodeDisplay } from './miniCm.js';
 import { QuickCardRail } from './quickCardRail.js';
@@ -53,7 +49,6 @@ import type {
     MindMapTreeNode,
     NodeLineRange,
 } from './types.js';
-import { addChildNode, addNode, addSiblingNode } from './edit/add.js';
 import type { NewNodeSpec } from './edit/add.js';
 import {
     extractSubtreeText,
@@ -65,7 +60,6 @@ import {
     insertQuickCard,
     parseQuickCards,
 } from './edit/staging.js';
-import { moveNode } from './edit/move.js';
 import { deleteChildNodes, deleteNode, deleteNodes, deleteSelfKeepChildren } from './edit/remove.js';
 import { isMediaKind, renameNode } from './edit/rename.js';
 import { countSubtreeNodes, findNodeByUid as findTreeNodeByUid } from './edit/shared.js';
@@ -139,6 +133,11 @@ export interface MindMapAppOptions {
      * 宿主负责写 settingsState + 发 UPDATE_SETTING 落盘。
      */
     onPersistSetting?: (key: string, value: SettingValue) => void;
+    /**
+     * 右键菜单「切换模式」：宿主转成 `editorAction: setMode`，与编辑器
+     * 标题栏的模式按钮走同一条链路；缺省则右键菜单里不出现这一项。
+     */
+    onSwitchMode?: (mode: EditorMode) => void;
 }
 
 /** 导图导出载荷（webview → extension）。 */
@@ -349,12 +348,16 @@ export class MindMapApp {
         if (target instanceof Node) {
             // 点在编辑区自己身上（含行内 widget）：保持会话
             if (session.display.container.contains(target)) return;
-            // 浮动工具条 / 多选条 / 右键菜单 / 搜索条：它们的 mousedown
-            // 刻意 preventDefault 保住焦点，提前提交会把「拆分到子节点」
-            // 的菜单当场收起来（点击还没落到菜单项上）
+            // 浮动工具条 / 多选条 / 右键菜单 / 搜索条 / 选中文字工具栏：
+            // 它们的 mousedown 刻意 preventDefault 保住焦点，提前提交会把
+            // 「拆分到子节点」的菜单当场收起来（点击还没落到菜单项上）；
+            // 选中文字工具栏是挂在 body 上的固定浮层，pointerdown 虽然
+            // 在 document 捕获阶段先到这里，但点在按钮上不该提交会话。
             if (
                 target instanceof Element &&
-                target.closest('.lwm-toolbar, .lwm-context-menu, .lwm-searchbar-host')
+                target.closest(
+                    '.lwm-toolbar, .lwm-sel-toolbar, .lwm-context-menu, .lwm-searchbar-host'
+                )
             ) {
                 return;
             }
@@ -421,8 +424,9 @@ export class MindMapApp {
             onNodeDoubleClick: (node, event) =>
                 this.startEdit(node.uid, event.clientX, event.clientY),
             onCanvasClick: () => this.clearSelection(),
-            // Ctrl / Cmd 按下开始新一轮多选手势：先清掉上一次的选中框和节点选中态
-            onMultiGestureStart: () => this.beginMultiGesture(),
+            // Ctrl / Cmd 按下开始新一轮多选手势：从空白处框选才清掉上一轮
+            // 选中，按在节点上是加选 / 减选（见 beginMultiGesture）
+            onMultiGestureStart: (clearPrevious) => this.beginMultiGesture(clearPrevious),
             onExpandChange: (uid, expanded, recursive) =>
                 this.handleExpandChange(uid, expanded, recursive),
             onDrop: (payload) => this.handleDrop(payload),
@@ -440,6 +444,9 @@ export class MindMapApp {
                 this.dropNodeToRail(uid, clientX, clientY),
             onViewChange: () => this.positionToolbar(),
             canDrop: (dragUid, parentUid) => this.validateDropParent(dragUid, parentUid),
+            // 多选整体拖动：整组落点校验（同父兄弟 + 每个节点都能落进去）
+            canDropGroup: (dragUids, parentUid) =>
+                this.validateDropGroup(dragUids, parentUid),
             // 快速卡片拖进画布：落点能不能收下子节点（与 dropCardOnMap 同一口径）
             canDropExternal: (parentUid) => {
                 const node = this.canvas.getNode(parentUid);
@@ -518,8 +525,10 @@ export class MindMapApp {
     // appSelection
     public handleNodeClick(node: MapNode, event: MouseEvent) : void { return appSelection.handleNodeClick(this, node, event); }
     public toggleMultiSelection(uid: string) : void { return appSelection.toggleMultiSelection(this, uid); }
-    /** Ctrl 手势开始：清掉上一次多选（框 + 节点选中态）。 */
-    public beginMultiGesture() : void { return appSelection.beginMultiGesture(this); }
+    /** Ctrl 手势开始：从空白处框选才清掉上一次多选（节点上是加选）。 */
+    public beginMultiGesture(clearPrevious: boolean) : void { return appSelection.beginMultiGesture(this, clearPrevious); }
+    /** Ctrl+A 全选：整棵树（含根节点 / 文件名）进多选集合。 */
+    public selectAllNodes() : void { return appSelection.selectAllNodes(this); }
     public applyMarqueeSelection(uids: string[]) : void { return appSelection.applyMarqueeSelection(this, uids); }
     public selectNode(uid: string) : void { return appSelection.selectNode(this, uid); }
     public outlineLineOf(uid: string) : number | null { return appSelection.outlineLineOf(this, uid); }
@@ -531,7 +540,6 @@ export class MindMapApp {
     public updateMultiBar() : void { return appToolbar.updateMultiBar(this); }
     public positionMultiBar() : void { return appToolbar.positionMultiBar(this); }
     public createAddMenu(act: 'child' | 'sibling', label: string) : HTMLDivElement { return appToolbar.createAddMenu(this, act, label); }
-    public createSplitMenu() : HTMLDivElement { return appToolbar.createSplitMenu(this); }
     public createDeleteMenu() : HTMLDivElement { return appToolbar.createDeleteMenu(this); }
     public addQuick(placement: 'child' | 'sibling') : void { return appToolbar.addQuick(this, placement); }
     public addFromMenu(placement: 'child' | 'sibling', item: HTMLElement) : void { return appToolbar.addFromMenu(this, placement, item); }
@@ -556,7 +564,6 @@ export class MindMapApp {
     public commit(result: { text: string; newNodeUid?: string }) : void { return appStructureEdit.commit(this, result); }
     public endEditBeforeStructuralOp() : void { return appStructureEdit.endEditBeforeStructuralOp(this); }
     public addChild() : void { return appStructureEdit.addChild(this); }
-    public addSibling() : void { return appStructureEdit.addSibling(this); }
     public deleteSelected() : void { return appStructureEdit.deleteSelected(this); }
     public deleteFromMenu(item: HTMLElement) : void { return appStructureEdit.deleteFromMenu(this, item); }
     public deleteMultiSelected() : void { return appStructureEdit.deleteMultiSelected(this); }
@@ -581,6 +588,8 @@ export class MindMapApp {
     public findNodeUidAtLine(line0: number) : string | null { return appLinkage.findNodeUidAtLine(this, line0); }
     // appDragDrop
     public validateDropParent(dragUid: string, parentUid: string) : boolean { return appDragDrop.validateDropParent(this, dragUid, parentUid); }
+    /** 多选整体拖动的落点校验（同父兄弟 + 每个节点都能落进去）。 */
+    public validateDropGroup(dragUids: string[], parentUid: string) : boolean { return appDragDrop.validateDropGroup(this, dragUids, parentUid); }
     public handleDrop(payload: DropPayload) : void { return appDragDrop.handleDrop(this, payload); }
 
     // ==================================================================
@@ -698,7 +707,7 @@ export class MindMapApp {
         if (next !== this.markdown) this.commit({ text: next });
     }
     public remapUidSets(remap: Map<string, string>) : void { return appDragDrop.remapUidSets(this, remap); }
-    public computeDropRemap(dragUid: string, parentUid: string, oldTree: MindMapTreeNode, newTree: MindMapTreeNode) : Map<string, string> { return appDragDrop.computeDropRemap(this, dragUid, parentUid, oldTree, newTree); }
+    public computeDropRemap(dragUid: string | string[], parentUid: string, oldTree: MindMapTreeNode, newTree: MindMapTreeNode) : Map<string, string> { return appDragDrop.computeDropRemap(this, dragUid, parentUid, oldTree, newTree); }
     // appMenus
     public createContextMenu() : void { return appMenus.createContextMenu(this); }
     public openContextMenu(event: MouseEvent, table: { uid: string; display: NodeDisplay } | null = null) : void { return appMenus.openContextMenu(this, event, table); }

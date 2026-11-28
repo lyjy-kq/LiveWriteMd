@@ -15,6 +15,7 @@ import type { SlidesApp } from '../slides/slidesApp.js';
 import type { WebviewThemeManager } from '../theme.js';
 import type { OutlinePanel } from '../outline/outlinePanel.js';
 import type { EditorContextMenu, EditorMode } from '../editing/editorContextMenu.js';
+import type { SelectionToolbar } from '../editing/selectionToolbar.js';
 import type { SearchHistoryController } from '../codemirror/extensions/searchHistory.js';
 import type { ThemeType } from '../../shared/types.js';
 import type { Debounced } from '../../shared/utils.js';
@@ -94,13 +95,20 @@ interface WebviewCtx {
     themeManager: WebviewThemeManager | null;
     /** Markdown 正文右键菜单实例。 */
     editorContextMenu: EditorContextMenu | null;
+    /** 选中文字浮动工具栏（正文 / 导图节点 / 幻灯片块共用）。 */
+    selectionToolbar: SelectionToolbar | null;
     /** 右侧大纲面板实例：标题树渲染、分隔条拖拽与跳转交互。 */
     outlinePanel: OutlinePanel | null;
     /** 当前文档 URI，图片路径解析用。 */
     currentDocumentUri: string;
+    /** 当前文档相对项目根目录的路径，复制正文时作为剪贴板首行。 */
+    documentRelativePath: string;
 }
 
-const vscodeApi = acquireVsCodeApi();
+// 独立放映复用渲染组件，但没有扩展消息通道，也不写回文档或设置。
+const vscodeApi: IVsCodeApi = typeof acquireVsCodeApi === 'function'
+    ? acquireVsCodeApi()
+    : { postMessage: () => {}, getState: () => undefined, setState: () => {} };
 const messageSender = new WebviewMessageSender(vscodeApi);
 
 /** webview 全局运行态单例。 */
@@ -133,6 +141,8 @@ export const ctx: WebviewCtx = {
     currentEditorMode: 'live',
     themeManager: null,
     editorContextMenu: null,
+    selectionToolbar: null,
     outlinePanel: null,
     currentDocumentUri: '',
+    documentRelativePath: '',
 };

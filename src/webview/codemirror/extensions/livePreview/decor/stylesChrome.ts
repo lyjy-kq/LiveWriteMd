@@ -6,6 +6,13 @@
  * @module webview/codemirror/extensions/livePreview/stylesChrome
  */
 
+// 公式外框的内边距 / 边框：CSS 与缩放计算共用同一组常量（见 mathMetrics）
+import {
+    MATH_BLOCK_BORDER_PX,
+    MATH_BLOCK_PAD_X_EM,
+    MATH_BLOCK_PAD_Y_PX,
+} from '../math/mathMetrics.js';
+
 export const CHROME_STYLES = {
         // =================================================================
         // Fold corner armor（折叠行矩形左缘的「两角铠甲」）
@@ -251,12 +258,15 @@ export const CHROME_STYLES = {
         // 公式一律整体缩放**正好填满**这个框（见 mathWidgets.ts）：小的放大、大的缩小，
         // 于是「一行的小公式」和「六行的长推导」在正文里占的高度是同一个数 ——
         // 打字、滚动时下面的内容不会跳，翻文档时视觉节奏也一致。
+        // 缩放上限同时看**上下和左右**：高度按 3 行算，宽度按正文内容区算，
+        // 哪个先到边界就按哪个缩。只算高度的话，超宽公式会被 overflow 从左右裁掉。
         // 缩放用的是 font-size 而不是 transform：布局尺寸会跟着变，导图节点 /
         // 幻灯片块按内容量尺寸时才能量到缩放后的真实大小（transform 会让墨迹
-        // 超出盒子被裁掉）。内容居中，超出的一小部分裁掉。
+        // 超出盒子被裁掉）。内容居中，宽度受限时两侧不会溢出。
         //
         // 上下各留 1px padding：公式缩放后紧贴边框，留一点余量免得字形被
-        // 圆角 / 边框切到（fitMathToBox 算可用高度时会把 padding 和边框扣掉）。
+        // 圆角 / 边框切到（fitMathToBox 算可用宽高时会把 padding 和边框扣掉，
+        // 常量在 math/mathMetrics.ts，和这里的 CSS 同源）。
         //
         // 高度**就是 3 行**（源码 `$$` / 内容 / `$$` 正好三行），而且这条公式写在这里、
         // 不写进行内 style：
@@ -279,10 +289,11 @@ export const CHROME_STYLES = {
             overflow: 'hidden',
             textAlign: 'center',
             margin: '0',
-            // 上下 1px 是缩放后的呼吸位，左右沿用原来的留白
-            padding: '1px 0.9em',
+            // 上下 1px 是缩放后的呼吸位，左右沿用原来的留白。
+            // 这几个数同时在 mathWidgets 里参与可用宽高的计算，统一从 mathMetrics 取。
+            padding: `${MATH_BLOCK_PAD_Y_PX}px ${MATH_BLOCK_PAD_X_EM}em`,
             borderRadius: '12px',
-            border: '1px solid rgba(255, 255, 255, 0.12)',
+            border: `${MATH_BLOCK_BORDER_PX}px solid rgba(255, 255, 255, 0.12)`,
             backgroundColor: 'var(--vscode-textCodeBlock-background, rgba(128,128,128,0.08))',
             boxSizing: 'border-box',
             // 公式整块是替换 widget，光标进不去 —— 鼠标样式明示「可以点进去改源码」
@@ -304,7 +315,7 @@ export const CHROME_STYLES = {
             borderColor: 'rgba(79, 193, 255, 0.45)',
         },
         '&light .cm-md-math-block': {
-            border: '1px solid rgba(0, 0, 0, 0.1)',
+            border: `${MATH_BLOCK_BORDER_PX}px solid rgba(0, 0, 0, 0.1)`,
             backgroundColor: 'var(--vscode-textCodeBlock-background, rgba(0, 0, 0, 0.035))',
         },
         '&light .cm-md-math-block:hover': {

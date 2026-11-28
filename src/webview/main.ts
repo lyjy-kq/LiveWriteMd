@@ -28,6 +28,17 @@ import { runTableCommand } from './codemirror/extensions/livePreview/table/table
 import { WebviewMessageHandler } from './host/messageHandler.js';
 import { OutlinePanel } from './outline/outlinePanel.js';
 import { EditorContextMenu, type EditorMode } from './editing/editorContextMenu.js';
+import { formatMarkdownLayout } from './editing/markdownLayout.js';
+import {
+    SelectionToolbar,
+    type SelectionToolbarTarget,
+} from './editing/selectionToolbar.js';
+import { copyTextToClipboard } from './codemirror/editorCreate.js';
+import {
+    installDocumentCopyPathPrefix,
+    isTextEditorMode,
+    withDocumentPath,
+} from './editing/documentClipboard.js';
 import { settingsState } from './settings/settingsState.js';
 import { settingsPanel } from './settings/settingsPanel.js';
 import {
@@ -126,6 +137,83 @@ export function getThemeManager(): WebviewThemeManager | null {
 }
 
 /**
+ * 导图里可以放心做行内格式的节点类型。
+ *
+ * 与 mindmapApp 的 TEXT_NODE_KINDS 同一口径；这里不直接 import 那个常量，
+ * 是因为 mindmapApp 走惰性动态加载，静态引用会把整包导图代码拖进首屏。
+ */
+const MINDMAP_INLINE_KINDS = new Set(['heading', 'list', 'para', 'quote']);
+
+/**
+ * 幻灯片里允许行内格式的块类型（代码 / 表格 / 公式 / 图片只读）。
+ */
+const SLIDES_INLINE_KINDS = new Set(['heading', 'para', 'list', 'quote']);
+
+/**
+ * 选中文字工具栏当前应该作用在哪个编辑器上。
+ *
+ * 三种宿主共用一套 UI：
+ * - 正文：主 CodeMirror（viewer 只读，写入按钮由工具栏自动禁用）；
+ * - 导图：节点编辑会话里的 mini-CM，多「拆分为子节点 / 兄弟节点」两个按钮；
+ * - 幻灯片：块编辑会话里的 mini-CM，块级格式关闭（改结构会重新分页）。
+ */
+function resolveSelectionToolbarTarget(): SelectionToolbarTarget | null {
+    const mode = ctx.currentEditorMode;
+
+    if (mode === 'mindmap') {
+        const app = ctx.mindmapApp;
+        const session = app?.editSession;
+        if (!app || !session || session.display.destroyed) return null;
+        const inline = MINDMAP_INLINE_KINDS.has(session.kind);
+        return {
+            view: session.display.view,
+            mode,
+            allowInline: inline,
+            // 导图节点里改标题 / 列表 / 代码块结构会破坏树结构，
+            // 这些操作留给节点工具条与源文档
+            allowBlockOps: false,
+            allowLinkEditing: false,
+            showSplit: true,
+            canSplit: () => inline && Boolean(app.splitCapture),
+            onSplit: (placement) => {
+                const capture = app.splitCapture;
+                if (capture) app.splitSelection(capture, placement);
+                ctx.selectionToolbar?.hide();
+            },
+        };
+    }
+
+    if (mode === 'slides') {
+        const app = ctx.slidesApp;
+        const view = app?.getEditingView() ?? null;
+        if (!app || !view) return null;
+        return {
+            view,
+            mode,
+            allowInline: SLIDES_INLINE_KINDS.has(app.getEditingKind() ?? ''),
+            allowBlockOps: false,
+            allowLinkEditing: false,
+            showSplit: false,
+            canSplit: () => false,
+            onSplit: () => undefined,
+        };
+    }
+
+    const view = ctx.editor?.getView() ?? null;
+    if (!view) return null;
+    return {
+        view,
+        mode,
+        allowInline: true,
+        allowBlockOps: true,
+        allowLinkEditing: true,
+        showSplit: false,
+        canSplit: () => false,
+        onSplit: () => undefined,
+    };
+}
+
+/**
  * Initialize the Webview when DOM is ready.
  *
  * This function:
@@ -220,12 +308,24 @@ function initialize(): void {
     }
 
     // Markdown 正文右键菜单只绑定到编辑器正文容器，不覆盖大纲和其它 UI。
-    // 模式切换与大纲开关已收编到编辑器标题栏，右键菜单只剩正文编辑相关动作。
+    // 菜单顶部是「切换模式」一级菜单（悬停展开五种模式），其余是正文编辑动作。
     ctx.editorContextMenu = new EditorContextMenu({
         onInsertImage: () => ctx.messageSender.sendEditorAction('insertImage'),
+        canFormatLayout: () => ctx.editor?.isEditable() ?? false,
+        onFormatLayout: () => {
+            const view = ctx.editor?.getView();
+            if (!view) return;
+            const ranges = view.state.selection.ranges.filter((range) => !range.empty);
+            formatMarkdownLayout(view, ranges.length > 0 ? ranges : undefined);
+            view.focus();
+        },
         onExportAsHtml: () => ctx.messageSender.sendEditorAction('exportAsHtml'),
         onExportAsPdf: () => ctx.messageSender.sendEditorAction('exportAsPdf'),
         onDownloadRemoteImages: () => ctx.messageSender.sendEditorAction('downloadRemoteImages'),
+        // 切换模式复用编辑器标题栏那套入口：扩展侧 provider.setEditorMode
+        // 统一维护 editorModeMap / rememberLastMode / setContext，再回发 editorMode
+        onSwitchMode: (mode) => ctx.messageSender.sendEditorAction('setMode', mode),
+        getCurrentMode: () => ctx.currentEditorMode,
         // 右键落在表格格子上时，先把这一格变成选区再弹菜单 ——
         // 后面的增删行列都作用在「当前选区覆盖的格子」上，这样点哪儿动哪儿。
         // 已经框选了一片格子、右键又落在选区里的话就别动它，否则一右键就把框选弄丢了。
@@ -252,6 +352,20 @@ function initialize(): void {
         },
     });
 
+    // 选中文字浮动工具栏：正文 / 导图节点 / 幻灯片块三处共用一个实例，
+    // 每次刷新时按当前模式解析目标编辑器（见 resolveSelectionToolbarTarget）。
+    ctx.selectionToolbar = new SelectionToolbar({
+        resolveTarget: resolveSelectionToolbarTarget,
+        isEnabled: () => settingsState.getBoolean('selectionToolbar'),
+        // 复制走扩展宿主的剪贴板通道（webview 原生剪贴板在 VS Code 里不稳）
+        // 三个文本模式复制正文时，首行统一带上文档相对路径
+        onCopy: (text) =>
+            copyTextToClipboard(isTextEditorMode() ? withDocumentPath(text) : text),
+    });
+    // 调试句柄（与 __lwmDebug 同一思路）：无头探针 / DevTools 看工具栏状态
+    (window as unknown as { __lwmSelToolbar?: SelectionToolbar }).__lwmSelToolbar =
+        ctx.selectionToolbar;
+
     // Capture documentBaseUri and handle viewerMode from raw messages
     window.addEventListener('message', (event: MessageEvent) => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -263,6 +377,13 @@ function initialize(): void {
             if (msg.documentBaseUri) {
                 setDocumentBaseUri(msg.documentBaseUri);
                 sendLog('DEBUG', `documentBaseUri set: ${msg.documentBaseUri}`);
+            }
+            if (typeof msg.documentRelativePath === 'string') {
+                ctx.documentRelativePath = msg.documentRelativePath;
+                sendLog(
+                    'DEBUG',
+                    `documentRelativePath set: ${ctx.documentRelativePath}`
+                );
             }
             if (msg.settings && ctx.editor && ctx.editor.isReady()) {
                 ctx.editor.applySettings(msg.settings);
@@ -294,6 +415,8 @@ function initialize(): void {
             }
             // 幻灯片正文字号跟 live 走：编辑器重配后再读一次当前字号
             ctx.slidesApp?.applySettings();
+            // 「选中文字浮动工具栏」开关可能刚被关掉：立即重算显隐
+            ctx.selectionToolbar?.refresh();
         }
         // 编辑器标题栏的“显示/隐藏大纲”按钮走这条消息，可见性状态仍由 Webview 持有。
         if (msg && msg.type === 'outlineToggle') {
@@ -334,6 +457,8 @@ function initialize(): void {
             outlineWidth?: number,
             allSettings?: Record<string, SettingValue>
         ): void => {
+            // INIT 会重建编辑器 / 换文档：旧选区坐标已经失效，先收工具栏
+            ctx.selectionToolbar?.hide();
             void handleInit(
                 content,
                 theme,
@@ -362,6 +487,8 @@ function initialize(): void {
             }
             // 幻灯片：字号 / 缩放 / 字体族可能刚变化，读完 live 当前字号再重建
             ctx.slidesApp?.applySettings();
+            // 浮动工具栏开关 / 主题相关设置变化后重新判一次显隐
+            ctx.selectionToolbar?.refresh();
             sendLog('INFO', 'Settings change applied');
         },
         onOpenSettings: () => {
@@ -378,6 +505,9 @@ function initialize(): void {
     sendLog('INFO', 'Registering WebviewMessageHandler listener');
     messageHandler.setup();
     sendLog('INFO', 'WebviewMessageHandler listener registered');
+
+    // 实时 / 源码模式走浏览器原生 copy 事件，在这里统一补文档路径首行
+    installDocumentCopyPathPrefix();
 
     // Set up focus listener to restore ctx.editor focus when webview receives focus
     // This fixes the issue where clicking on webview from outside (e.g., desktop)

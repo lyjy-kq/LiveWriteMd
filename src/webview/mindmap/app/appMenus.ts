@@ -10,8 +10,12 @@ import type { MindMapApp } from '../mindmapApp.js';
 import { cellAt } from '../../codemirror/extensions/livePreview/table/tableCellSelection.js';
 import { runTableCommand } from '../../codemirror/extensions/livePreview/table/tableCommands.js';
 import type { TableCommand } from '../../codemirror/extensions/livePreview/table/tableCommands.js';
-import { splitRowText } from '../../codemirror/extensions/livePreview/table/tableDetect.js';
+import {
+    nearestCellPosByX as nearestCellPosInView,
+    tablePosAtEvent as tablePosAtEventInView,
+} from '../../codemirror/extensions/livePreview/table/tablePointer.js';
 import { TABLE_MENU_ITEMS } from '../../editing/editorContextMenu.js';
+import { createModeSwitchSubmenu } from '../../editing/modeSwitchMenu.js';
 import { renameNode } from '.././edit/rename.js';
 import { rasterizeSvg, toPdfDataUrl, toPngDataUrl } from '.././engine/export.js';
 import type { NodeDisplay } from '.././miniCm.js';
@@ -38,6 +42,23 @@ export function openContextMenu(app: MindMapApp, event: MouseEvent, table: { uid
     app.tableMenuContext = table;
     const menu = document.createElement('div');
     menu.className = 'lwm-context-menu';
+    // 顶部「切换模式」一级菜单（悬停展开五种模式）：与编辑器标题栏同一个
+    // 切换入口，导图这份菜单永远处于导图模式，当前项固定打勾在「思维导图」
+    if (app.options.onSwitchMode) {
+        const modeMenu = createModeSwitchSubmenu({
+            getCurrentMode: () => 'mindmap',
+            onSelect: (mode) => {
+                // 先收菜单（表格上下文一起复位），再转发切换
+                app.closeContextMenu();
+                if (mode === 'mindmap') return;
+                app.options.onSwitchMode?.(mode);
+            },
+        });
+        menu.appendChild(modeMenu.root);
+        const modeSep = document.createElement('div');
+        modeSep.className = 'lwm-context-sep';
+        menu.appendChild(modeSep);
+    }
     const items: Array<{ label: string; action: () => void } | 'sep'> = [];
     // 表格节点：增删行列与 live 模式完全同一组菜单项（含顺序/文案）
     if (table) {
@@ -71,6 +92,12 @@ export function openContextMenu(app: MindMapApp, event: MouseEvent, table: { uid
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = item.label;
+        // 按下时别把焦点从 mini-CM 抢走：编辑态表格有 blur 提交，
+        // mousedown 的默认焦点转移会先触发提交 → exitEdit 把选区复位到
+        // 文末，等 click 真正执行增删行列时 selection.main 已经在表格外，
+        // 命令静默返回 false（表现为「删除/插入行列不生效」）。
+        // preventDefault 只挡焦点转移，不挡 click。
+        button.addEventListener('mousedown', (e) => e.preventDefault());
         button.addEventListener('click', (e) => {
             e.stopPropagation();
             // 保留表格上下文：命令要用 display 执行，执行完自己收尾并降档；
@@ -150,79 +177,31 @@ export function resolveTableMenuContext(app: MindMapApp, event: MouseEvent) : { 
 /**
  * 右键落点 → 表格源码里的文档位置。
  *
- * 不能只靠 `view.posAtCoords`：导图节点的 mini-CM 里，表格行被 live
- * 预览的行装饰撑高（实测约 30px 一行），而 CM 的高度缓存还停在装饰
- * 生效前的 14px。posAtCoords 是「y → 高度缓存里的行 → 行内扫描」，
- * 缓存对不上时要么返回 null，要么落到分隔行（cellAt 按设计返回 null）。
+ * 实现见 tablePointer.tablePosAtEvent（正文 / 导图 / 幻灯片共用）：
+ * 先认指针下的格子元素，再退回「行 + 按 x 取最近格」，最后才用原生坐标。
+ * 这样导图 mini-CM 的高度缓存过期、节点被临时换真、画布有缩放时都能定位。
  *
- * 这里优先用真实 DOM：`event.target` 往上找 `.cm-line`，再用
- * `posAtDOM` 换成文档位置 —— 行一定是对的；列再按点击 x 与这一行
- * 各格子在屏幕上的左右区间比较，取最近的一格（`coordsAtPos` 直接读
- * 行内 DOM，不受高度缓存影响）。
- *
+ * @param _app - 导图应用（保留参数以维持 MindMapApp 上的方法签名）
  * @param view - 表格节点的 mini-CM
  * @param event - contextmenu 事件
  * @returns 文档位置；完全定位不到时返回 null
  */
-export function tablePosAtEvent(app: MindMapApp, view: EditorView, event: MouseEvent) : number | null {
-    const target = event.target instanceof Element ? event.target : null;
-    // event.target 可能已经脱离 DOM：降级档里右键的是占位文本，
-    // ensureEditDisplay 刚把它整块 replaceChildren 成真实 CM，旧节点
-    // 已经不在文档里。这时按坐标重新做一次命中测试，拿到新的 .cm-line。
-    const targetLine = target?.closest('.cm-line') ?? null;
-    const hit =
-        targetLine && view.contentDOM.contains(targetLine)
-            ? targetLine
-            : (document
-                  .elementFromPoint(event.clientX, event.clientY)
-                  ?.closest('.cm-line') ?? null);
-    const lineEl =
-        hit && view.contentDOM.contains(hit) ? hit : null;
-    if (lineEl) {
-        try {
-            // 行首位置（posAtDOM 按真实 DOM 结构映射，不走高度缓存）
-            const linePos = view.posAtDOM(lineEl, 0);
-            return app.nearestCellPosByX(view, linePos, event.clientX) ?? linePos;
-        } catch {
-            // DOM 映射失败（例如行正在被替换）：退回原生坐标命中
-        }
-    }
-    // CM 的 posAtCoords 类型是 number | null，实测在高度缓存异常时
-    // 会真的返回 undefined，这里统一归一成 null
-    return view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? null;
+export function tablePosAtEvent(_app: MindMapApp, view: EditorView, event: MouseEvent) : number | null {
+    return tablePosAtEventInView(view, event);
 }
 
 
 /**
- * 在一行里按点击 x 找最接近的格子起点。
+ * 在一行里按点击 x 找最接近的格子起点（实现见 tablePointer）。
  *
+ * @param _app - 导图应用（保留参数以维持 MindMapApp 上的方法签名）
  * @param view - 编辑器视图
  * @param linePos - 这一行的任意文档位置
  * @param x - 点击的视口 x
  * @returns 最近格子的行内起点；不是表格行时返回 null
  */
-export function nearestCellPosByX(app: MindMapApp, view: EditorView, linePos: number, x: number) : number | null {
-    const line = view.state.doc.lineAt(linePos);
-    const segments = splitRowText(line.text);
-    if (segments.length === 0) return null;
-    let best: number | null = null;
-    let bestDist = Number.POSITIVE_INFINITY;
-    for (const seg of segments) {
-        const from = line.from + seg.from;
-        const to = line.from + seg.to;
-        // 格子左右边界：首字符右侧 / 末字符右侧；取不到就跳过
-        const startRect = view.coordsAtPos(from, 1) ?? view.coordsAtPos(from);
-        const endRect = view.coordsAtPos(to, -1) ?? view.coordsAtPos(to);
-        if (!startRect) continue;
-        const left = startRect.left;
-        const right = endRect ? endRect.right : startRect.right;
-        const dist = x < left ? left - x : x > right ? x - right : 0;
-        if (dist < bestDist) {
-            bestDist = dist;
-            best = from;
-        }
-    }
-    return best;
+export function nearestCellPosByX(_app: MindMapApp, view: EditorView, linePos: number, x: number) : number | null {
+    return nearestCellPosInView(view, linePos, x);
 }
 
 

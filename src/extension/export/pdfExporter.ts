@@ -77,7 +77,7 @@ const BROWSER_CANDIDATES: Record<string, string[]> = {
  *
  * @returns 浏览器可执行文件的绝对路径；都没找到时返回 null
  */
-function findBrowserExecutable(): string | null {
+export function findBrowserExecutable(): string | null {
     const configured = vscode.workspace
         .getConfiguration('liveWriteMd')
         .get<string>('pdfBrowserPath', '')

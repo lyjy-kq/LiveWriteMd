@@ -1,5 +1,5 @@
 /**
- * 导图 Markdown 回写（从 markdownEdit.ts 拆出）：§6.1 改名：heading/list/para 三种写回策略。
+ * 导图 Markdown 回写（从 markdownEdit.ts 拆出）：§6.1 节点源码编辑。
  *
  * 全部是纯函数：输入 markdown 全文与节点信息，返回编辑结果。
  *
@@ -11,10 +11,10 @@ import type { MindMapTreeNode, NodeLineRange } from '../types.js';
 
 
 /**
- * §6.1 改节点文字。
+ * §6.1 回写节点编辑后的 Markdown。
  *
- * - heading：替换标题行文字，保留 # 前缀（setext 标题整行替换，下划线保留）
- * - list：保留缩进 / 列表标记 / 任务标记，替换文字部分（续行按标记列重新缩进）
+ * - heading / list：保留用户输入的结构标记，只补回父级缩进
+ * - setext：标题级别未变时保留原下划线写法，否则按编辑后的源码替换
  * - para：整段区间替换
  * - root：不允许编辑（原样返回）
  */
@@ -29,104 +29,45 @@ export function renameNode(
     const lines = markdown.split('\n');
     const node = found.node;
     const { fromLine, toLine } = rangeOf(node);
-    const trimmed = newText.trim();
+    // 节点编辑里的首尾空行是块边界。正文缩进及行尾硬换行空格仍随内容写回。
+    const trimmed = newText.replace(/^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$/g, '');
 
-    if (node.data._kind === 'heading') {
-        // 标题节点允许在格子里按 Enter 换行：提交的文本可能是多行。写回规则：
-        //   首行 → 标题行（保留原有 ATX 前缀 / setext 文字行）
-        //   其余行 → 紧跟在标题块后面的续行（treeBuilder 会把它并回同一节点）
-        // setext 的第 2 行是 ===/--- 下划线，续行必须插在下划线之后。
-        // 注意用 _selfLineRange：不能碰子节点的行。
+    if (node.data._kind === 'heading' || node.data._kind === 'list') {
+        // _lineRange 包含整棵子树；这里只替换自身，不能覆盖子节点源码。
         const self = (node.data._selfLineRange as NodeLineRange | undefined) ?? {
             fromLine,
             toLine,
         };
         const firstLine = lines[self.fromLine] ?? '';
+        const originalIndent = /^[ \t]*/.exec(firstLine)?.[0] ?? '';
         const contentLines = trimmed.split('\n');
-        // 显示态首行被规范成了 ATX（"# 标题"），setext 节点也一样，所以
-        // 提交文本的首行要先剥掉 ATX 前缀（和收尾的 # 串）再套回原行前缀。
-        const stripPrefix = (line: string): string =>
-            line
-                .replace(/^[ \t]*#{1,6}[ \t]+/, '')
-                .replace(/[ \t]+#+[ \t]*$/, '');
-        const firstContent = stripPrefix(contentLines[0] ?? '');
-        const continuation = contentLines.slice(1);
-        const atxMatch = /^([ \t]*#{1,6}[ \t]+)(.*)$/.exec(firstLine);
-        if (atxMatch) {
-            lines[self.fromLine] = atxMatch[1] + firstContent;
-            // 替换掉旧的续行（自身边界到标题行之后）
-            lines.splice(
-                self.fromLine + 1,
-                self.toLine - self.fromLine,
-                ...continuation
-            );
-        } else {
-            // setext：第 1 行文字、第 2 行下划线，续行插在下划线之后
-            lines[self.fromLine] = firstContent;
-            lines.splice(
-                self.fromLine + 2,
-                Math.max(0, self.toLine - self.fromLine - 1),
-                ...continuation
-            );
-        }
-        return { text: lines.join('\n') };
-    }
 
-    if (node.data._kind === 'list') {
-        const firstLine = lines[fromLine] ?? '';
-        // 拆出：行首缩进 / 列表标记（含其后空白）/ 任务标记 / 内容
-        const match = /^([ \t]*)([-*+]|\d+[.)])([ \t]+)(\[[ xX]\][ \t]+)?(.*)$/.exec(
-            firstLine
-        );
-        if (!match) return { text: markdown };
-        const indent = match[1];
-        const marker = match[2] + match[3];
-        const task = match[4] ?? '';
-        const prefix = indent + marker + task;
-        // 续行对齐到 marker 之后：保留原 Tab 缩进层级，只用空格补标记宽度
-        const markerWidth = marker.length + task.length;
-        const continuationIndent = indent + ' '.repeat(markerWidth);
-        // 显示态文档已经去掉父级缩进，但首行仍带自己的列表 marker、
-        // 续行仍带 marker 宽度的缩进（见 mindmapApp.dedentListSource）。
-        // 提交时先剥掉这一层再套回原文前缀，否则会写成「- - 新文本」，
-        // 续行的相对缩进也会一层层累加。
-        const textLines = trimmed.split('\n').map((textLine, index) => {
-            if (index === 0) {
-                return textLine.replace(
-                    /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/,
-                    ''
-                );
+        if (node.data._kind === 'heading') {
+            // 显示文档把 setext 统一为 ATX。只改文字时保留源文件写法；
+            // 删除 #、更改级别或改成列表时，旧下划线也要一起移除。
+            const underline = lines[self.fromLine + 1] ?? '';
+            const isSetext =
+                !/^[ \t]*#{1,6}(?:[ \t]|$)/.test(firstLine) &&
+                self.toLine > self.fromLine &&
+                /^[ \t]*(?:=+|-+)[ \t]*$/.test(underline);
+            const heading = /^(#{1,6})(?:[ \t]+(.*)|$)/.exec(contentLines[0] ?? '');
+            if (isSetext && heading && heading[1].length === Number(node.data._headingLevel)) {
+                contentLines[0] = (heading[2] ?? '').replace(/[ \t]+#+[ \t]*$/, '');
+                // 下划线已有原缩进，先移除，再由下面统一补回。
+                contentLines.splice(1, 0, underline.slice(originalIndent.length));
             }
-            // 最多剥掉 marker 宽度的空白：用户额外敲的缩进要保留
-            let cut = 0;
-            while (
-                cut < markerWidth &&
-                (textLine[cut] === ' ' || textLine[cut] === '\t')
-            ) {
-                cut += 1;
-            }
-            return textLine.slice(cut);
-        });
-        const replacement = textLines.map((textLine, index) =>
-            index === 0 ? prefix + textLine : continuationIndent + textLine
+        }
+
+        // 编辑文档已含列表 marker、任务标记和续行相对缩进。
+        // 以用户输入为准，不能再剥掉新 marker 并套回旧格式。
+        const replacement = contentLines.map((line) =>
+            line.trim() === '' ? '' : originalIndent + line
         );
-        // 只替换列表项自身占用的行！_lineRange 含整棵子树，
-        // 用它做 splice 会把嵌套子列表/代码块一起删掉。
-        const self = (node.data._selfLineRange as NodeLineRange | undefined) ?? {
-            fromLine,
-            toLine,
-        };
         lines.splice(self.fromLine, self.toLine - self.fromLine + 1, ...replacement);
         return { text: lines.join('\n') };
     }
 
-    // para / 媒体 / 元数据节点（code/table/image/math/mermaid/meta）：
-    // 整段行区间替换。编辑的就是其完整 md 源码（围栏、表格线、图片语法、
-    // front matter 的 --- 全部由用户输入负责 —— 统一显示态后编辑态含完整结构）。
-    //
-    // 显示态给节点喂的是**去掉公共行首缩进**的源码（列表项里的围栏如果
-    // 保留 4+ 空格，独立 mini-CM 会把它当成缩进代码块，mermaid 就不渲染）。
-    // 提交时要按原首行缩进补回去，否则列表项里的代码块/表格会掉出列表。
+    // 其他节点同样编辑完整源码；补回显示时移除的父级缩进。
     const originalIndent = /^[ \t]*/.exec(lines[fromLine] ?? '')?.[0] ?? '';
     const replacement = trimmed.split('\n').map((line) =>
         line.trim() === '' ? '' : originalIndent + line

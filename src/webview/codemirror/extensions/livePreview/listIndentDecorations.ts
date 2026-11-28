@@ -5,17 +5,19 @@
  */
 
 import { settingsState } from '../../../settings/settingsState.js';
-import { createListIndentStyle, detectIndentUnit, measureIndentUnitPx, measureWhitespacePx, parseListMarkerLine } from './measure/listIndent.js';
+import { createListIndentStyle, detectIndentUnit, indentColumns, measureIndentUnitPx, measureWhitespacePx, parseListMarkerLine } from './measure/listIndent.js';
 import type { IndentGuide, ListMarkerInfo } from './measure/listIndent.js';
 import { measureTextIn } from './measure/textMeasure.js';
 import type { MeasureEnv } from './measure/textMeasure.js';
+import { numberedPrefixDeco } from './decor/decorations.js';
+import { listContinuationItem, showListMarkerSource, type DashListPrefixes } from './listPrefixes.js';
 import { getSourceRange, windowLines } from './ranges.js';
 import type { ILineRange } from './types.js';
 import { BulletWidget } from './widgets/simpleWidgets.js';
 import { syntaxTree } from '@codemirror/language';
-import type { EditorState, Extension } from '@codemirror/state';
-import { Decoration, ViewPlugin } from '@codemirror/view';
-import type { ViewUpdate } from '@codemirror/view';
+import type { EditorState } from '@codemirror/state';
+import { Decoration } from '@codemirror/view';
+import type { SyntaxNode } from '@lezer/common';
 
 
 /**
@@ -32,9 +34,9 @@ import type { ViewUpdate } from '@codemirror/view';
  *    它们是这一行真实占用的缩进背景，无论该层级后面是否还有兄弟 / 子级。
  *    （旧实现给「收尾层级」画半高 tail，深层行中间出现一排半高断层，已废弃。）
  *
- * ## 层级口径：有序 / 无序 / 任务项完全统一
+ * ## 层级口径
  *
- * 层级**只由行首空白**（列数落到缩进单位网格）决定，与 marker 类型无关：
+ * 有展示编号的列表沿用语法树的父子关系。其他列表继续按行首空白推断层级：
  * - Lezer 对有序列表要求「缩进 ≥ marker 宽度（`1. ` = 3 列）」才建立嵌套，
  *   2 空格的有序子项会被压平成兄弟、第三级起甚至变成上一行的 lazy 续行；
  *   无序列表 2 空格即可嵌套——旧实现走语法树，于是有序只剩一条色带。
@@ -103,7 +105,9 @@ export function collectListIndentDecorations(
      * 导图 mini-CM 与主编辑器字体环境互相独立，必须按自己的视图量，
      * 否则圆点/缩进宽度和源码态的真实 `- ` 宽度对不上（文字横跳）。
      */
-    env: MeasureEnv | null = null
+    env: MeasureEnv | null = null,
+    listPrefixes?: DashListPrefixes,
+    tree = syntaxTree(state)
 ): void {
     const win = windowLines(state, range);
 
@@ -189,43 +193,153 @@ export function collectListIndentDecorations(
         }
     }
 
-    const tree = syntaxTree(state);
+    const listNumbers = new Map<number, string | undefined>();
+    const numberFor = (marker: ListMarkerInfo, lineNumber: number): string | undefined => {
+        if (marker.type !== 'bullet' || marker.marker !== '-') return undefined;
+        const markerFrom = state.doc.line(lineNumber).from + marker.indentText.length;
+        const parsedNumber = listPrefixes?.numberAt(markerFrom);
+        if (parsedNumber) return parsedNumber;
+        if (listNumbers.has(lineNumber)) return listNumbers.get(lineNumber);
 
-    // 续行色带上下文：最近一个列表行生成的 guides。
-    //
-    // 列表项可以跨多个源码行（lazy continuation），续行没有 marker，
-    // 以前 ownLevel < 0 直接跳过 → 从第二行开始色带整段消失。
-    // 这里记住上一项的层级链，给同一段落内的续行补上同样的背景；
-    // 只补色带、不套悬挂缩进（续行的文字位置由它自己的行首空白决定，
-    // 再叠 padding / text-indent 会把已经对齐好的文字又推走）。
+        // 编辑器也会显示缩进跳级、被语法树当成续行的列表项。只在列表段落内补编号。
+        const paragraph = tree.resolveInner(markerFrom, 1);
+        const owner = paragraph.parent;
+        if (paragraph.name !== 'Paragraph' || owner?.name !== 'ListItem') return undefined;
+        const ownerLine = state.doc.lineAt(owner.from).number;
+        let ordinal = 1;
+        for (let previousLine = lineNumber - 1; previousLine > ownerLine; previousLine--) {
+            const previous = getInfo(previousLine);
+            if (!previous) {
+                if (startsNewBlock(state.doc.line(previousLine).text)) break;
+                continue;
+            }
+            if (previous.indentCols < marker.indentCols) break;
+            if (previous.indentCols !== marker.indentCols) continue;
+            if (previous.marker !== '-') break;
+            if (previous.type === 'bullet') ordinal++;
+        }
+        const number = `${ordinal}.`;
+        listNumbers.set(lineNumber, number);
+        return number;
+    };
+
+    const leadWidth = (marker: ListMarkerInfo, lineNumber: number, numberWidth?: number): number => {
+        if (marker.type === 'task') return TASK_MARK_PX;
+        const number = numberFor(marker, lineNumber);
+        const weight = number ? env?.weight ?? '400' : '400';
+        const markerWidth = numberWidth ?? Math.max(measureTextIn(env, marker.marker, weight),
+            number ? measureTextIn(env, number, weight) : 0);
+        return markerWidth + measureTextIn(env, marker.gap, weight);
+    };
+    interface ItemLayout {
+        guides: IndentGuide[];
+        markerX: number;
+        contentX: number;
+        sourceContentColumns: number;
+        dash: boolean;
+    }
+    const itemLayouts = new Map<number, ItemLayout | null>();
+    const layoutForItem = (item: SyntaxNode): ItemLayout | null => {
+        if (itemLayouts.has(item.from)) return itemLayouts.get(item.from) ?? null;
+        const list = item.parent;
+        const mark = item.getChild('ListMark');
+        const line = state.doc.lineAt(item.from);
+        const info = getInfo(line.number);
+        if (!list || !mark || !info || mark.from !== line.from + info.indentText.length) return null;
+
+        // 编号和色带从同一棵列表树取父子关系。子级标记从父级正文列起排，避免压到父级色带。
+        const parent = list.parent?.name === 'ListItem' ? layoutForItem(list.parent) : null;
+        const groupWidth = listPrefixes?.groupWidth(list.from);
+        if (groupWidth === undefined && !parent) {
+            itemLayouts.set(item.from, null);
+            return null;
+        }
+        const markerX = Math.max(measureWhitespacePx(info.indentText, env), parent?.contentX ?? 0);
+        const width = listPrefixes?.numberAt(mark.from) ? groupWidth : undefined;
+        const contentX = markerX + leadWidth(info, line.number, width);
+        const layout = {
+            markerX,
+            contentX,
+            guides: [...(parent?.guides ?? []), { contentX: linePadding + contentX }],
+            sourceContentColumns: indentColumns(info.indentText + info.marker + info.gap),
+            dash: info.marker === '-',
+        };
+        itemLayouts.set(item.from, layout);
+        return layout;
+    };
+    const layoutForBlankLine = (node: SyntaxNode): ItemLayout | null => {
+        for (let owner: SyntaxNode | null = node; owner; owner = owner.parent) {
+            if (owner.name === 'ListItem') return layoutForItem(owner);
+            if (owner.name === 'BulletList' || owner.name === 'OrderedList') {
+                const first = owner.getChild('ListItem');
+                return first ? layoutForItem(first) : null;
+            }
+        }
+        return null;
+    };
+    const drawIndent = (from: number, to: number, width: number) => {
+        if (from >= to) return;
+        decos.push(Decoration.mark({
+            class: 'cm-md-indent-space',
+            attributes: { style: `width:${width.toFixed(2)}px` },
+        }).range(from, to));
+    };
+    const drawGuide = (lineFrom: number, guides: IndentGuide[], hanging: number, indent?: number) => {
+        decos.push(Decoration.line({
+            class: 'cm-md-indent',
+            attributes: { style: createListIndentStyle(guides, hanging, indent) },
+        }).range(lineFrom));
+    };
+
+    // 无法从语法树确定层级的旧列表行仍按缩进网格铺色带。
     let continuation: { guides: IndentGuide[] } | null = null;
 
     for (let i = 0; i < winLevels.length; i++) {
         const ln = win.first + i;
         const ownLevel = winLevels[i];
         const line = state.doc.line(ln);
+        const info = getInfo(ln);
+        const leading = /^[ \t]*/.exec(line.text)?.[0] ?? '';
+        const blank = leading.length === line.length;
+        const markerFrom = line.from + leading.length;
+        const node = tree.resolveInner(markerFrom, 1);
 
-        // ownLevel < 0：非列表行。
-        // 空行 / 新块结束继承；同一段落里的续行沿用上一项的色带。
         if (ownLevel < 0) {
-            if (line.text.trim() === '' || startsNewBlock(line.text)) {
+            if (blank) {
+                // 空行在列表节点内部就继续绘制相应层级。两个列表之间的空行归文档。
+                const layout = layoutForBlankLine(tree.resolve(line.from, 1));
+                if (layout) drawGuide(line.from, layout.guides, 0);
                 continuation = null;
                 continue;
             }
-            if (!continuation) continue;
-            decos.push(
-                Decoration.line({
-                    class: 'cm-md-indent',
-                    attributes: {
-                        style: createListIndentStyle(continuation.guides, 0),
-                    },
-                }).range(line.from)
-            );
+            if (startsNewBlock(line.text)) {
+                continuation = null;
+                continue;
+            }
+            const owner = listContinuationItem(node);
+            const layout = owner ? layoutForItem(owner) : null;
+            if (layout) {
+                // 普通短横线列表的续行占用正文列，和格式化后的源码对齐。
+                const extra = layout.dash ? 0 : Math.max(0, indentColumns(leading) - layout.sourceContentColumns);
+                const width = layout.contentX + measureWhitespacePx(' '.repeat(extra), env);
+                drawIndent(line.from, markerFrom, width);
+                drawGuide(line.from, layout.guides, width, leading.length > 0 ? -width : 0);
+            } else if (continuation) {
+                drawGuide(line.from, continuation.guides, 0);
+            }
             continue;
         }
 
-        const info = getInfo(ln);
         if (!info) continue;
+        const covered = node.name === 'ListMark' && node.from === markerFrom;
+        const layout = covered && node.parent?.name === 'ListItem' ? layoutForItem(node.parent) : null;
+        if (layout) {
+            drawIndent(line.from, markerFrom, layout.markerX);
+            drawGuide(line.from, layout.guides, layout.contentX);
+            continuation = null;
+            advanceStack(ln, ownLevel, stack);
+            continue;
+        }
 
         // 行首空白 → 定宽占位盒（用 mark：光标仍能走进缩进、改缩进）。
         // 宽度按空白**真实像素**（5 空格等非网格缩进也量得准），与色带口径一致。
@@ -244,15 +358,10 @@ export function collectListIndentDecorations(
         // - 任务项：复选框 16 + 右 gap 4（TASK_MARK_PX，与 styles 同源）；
         // - 其余项：marker 文本 + 分隔空白 的实测宽（`10.` 比 `1.` 宽也量得准）。
         // 续行对齐到「marker 区之后的内容列」——对齐 `-` 左缘会让竖线穿过续行文字。
-        const leadWidth = (m: ListMarkerInfo): number =>
-            m.type === 'task'
-                ? TASK_MARK_PX
-                : measureTextIn(env, m.marker, '400') +
-                  (m.gap.length > 0 ? measureTextIn(env, m.gap, '400') : 0);
         // hang = 缩进真实宽 + marker 区；padding 边沿即内容列。
         // 用真实空白宽而非「层级×单位」：5 空格等非网格缩进的续行应对齐其真实内容列。
         const hangPx =
-            (unitPx > 0 ? measureWhitespacePx(info.indentText, env) : 0) + leadWidth(info);
+            (unitPx > 0 ? measureWhitespacePx(info.indentText, env) : 0) + leadWidth(info, ln);
 
         // 各级色带：深度 0（根级）→ ownLevel，共 ownLevel + 1 条，全部满行高。
         // 层级链与 marker 类型无关——有序项 2 空格缩进照样逐级出色带，
@@ -272,12 +381,12 @@ export function collectListIndentDecorations(
                 contentX =
                     linePadding +
                     measureWhitespacePx(dInfo.indentText, env) +
-                    leadWidth(dInfo);
+                    leadWidth(dInfo, markerLn);
             } else {
                 // 虚拟层级（跳过的中间一级）：色带落在单位网格上，
                 // 右缘 = d 格 + 借当前行 marker 区宽——保证与前后色带
                 // 各差一个单位宽、不重叠不留缝
-                contentX = linePadding + d * unitPx + leadWidth(info);
+                contentX = linePadding + d * unitPx + leadWidth(info, ln);
             }
             guides.push({ contentX });
         }
@@ -300,14 +409,16 @@ export function collectListIndentDecorations(
         const markFrom = line.from + info.indentText.length;
         const markTo = markFrom + info.marker.length;
         // 树里该位置确有 ListMark（且左缘吻合）→ 主遍历已处理，跳过
-        const atMark = tree.resolveInner(markFrom, 1);
-        const covered = atMark.name === 'ListMark' && atMark.from === markFrom;
         // marker 落在当前源码区间（光标在本行 / 拖选 / 钉住）→ 不补渲染态
         // marker：让原始 "-" / "1." 直接露出来。正常 ListMark 由主遍历的
         // 焦点跳过处理，兜底路径必须自己复刻这一判定，否则深层 Tab 行
         // 点进去圆点不变文本（用户报的最后一个 bug）。
         const inFocus = markFrom < focusedRange.to && markTo > focusedRange.from;
-        if (!covered && !inFocus) {
+        const fallbackNumber = !covered ? numberFor(info, ln) : undefined;
+        if (fallbackNumber) {
+            decos.push(numberedPrefixDeco('list', fallbackNumber, showListMarkerSource(state, markFrom, markTo))
+                .range(markFrom, markTo));
+        } else if (!covered && !inFocus) {
             if (info.type === 'ordered') {
                 decos.push(
                     Decoration.mark({ class: 'cm-md-ordmark' }).range(markFrom, markTo)

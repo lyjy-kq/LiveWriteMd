@@ -8,6 +8,8 @@
  */
 
 import { undo, redo } from '@codemirror/commands';
+import type { Text } from '@codemirror/state';
+import type { EditorView } from '@codemirror/view';
 import { codeLanguages } from '../codemirror/editor.js';
 import {
     copyToClipboard,
@@ -26,8 +28,26 @@ import type { MindMapRuntimeSettings } from '../mindmap/types.js';
 import type { SlidesApp } from '../slides/slidesApp.js';
 import { settingsState } from '../settings/settingsState.js';
 import type { EditorMode } from '../editing/editorContextMenu.js';
+import { formatMarkdownLayout, type LayoutRange } from '../editing/markdownLayout.js';
 import { ctx } from './webviewContext.js';
 import { sendLog } from './logForward.js';
+
+// 图形模式的编辑先按原坐标回写。切回 live 时再整理，避免打乱后续节点或块的行区间。
+const pendingLayout = new WeakMap<EditorView, { doc: Text; ranges: LayoutRange[] }>();
+
+function formatVisualEditsOnReturn(enabled: boolean, line: number | null): number | null {
+    const view = ctx.editor?.getView();
+    if (!enabled || !view) return line;
+    const pending = pendingLayout.get(view);
+    pendingLayout.delete(view);
+    if (pending?.doc !== view.state.doc) return line;
+
+    const anchor = line === null ? null : view.state.doc.line(Math.min(line + 1, view.state.doc.lines)).from;
+    const changes = formatMarkdownLayout(view, pending.ranges);
+    if (!changes) return line;
+    ctx.debouncedSendContentChange.flush();
+    return anchor === null ? null : view.state.doc.lineAt(changes.mapPos(anchor, 1)).number - 1;
+}
 
 /**
  * 获取或创建编辑器宿主容器。
@@ -150,13 +170,23 @@ export function applyDocumentEdit(
         oldEnd -= 1;
         newEnd -= 1;
     }
-    view.dispatch({
+    const edit = view.state.update({
         changes: {
             from: start,
             to: oldEnd,
             insert: newFullText.slice(start, newEnd),
         },
     });
+    if (source !== 'live') {
+        const pending = pendingLayout.get(view);
+        const ranges = pending?.doc === view.state.doc ? pending.ranges.map((range) => ({
+            from: edit.changes.mapPos(range.from, -1),
+            to: edit.changes.mapPos(range.to, 1),
+        })) : [];
+        ranges.push({ from: start, to: newEnd });
+        pendingLayout.set(view, { doc: edit.newDoc, ranges });
+    }
+    view.dispatch(edit);
     // 导图编辑是离散操作（提交一次 = 一步），不必等 300ms 防抖：
     // 立即把全文发给扩展侧。否则「提交完马上切走/关面板」时改动会
     // 卡在防抖定时器里，表现为「失焦后没写回」。
@@ -823,6 +853,9 @@ export async function enterMindmapMode(): Promise<void> {
                 settingsState.set(key, value);
                 ctx.vscode.postMessage({ type: MESSAGE_TYPES.UPDATE_SETTING, key, value });
             },
+            // 右键菜单「切换模式」：走编辑器标题栏同一条 editorAction: setMode，
+            // 扩展侧统一维护 editorModeMap / rememberLastMode / setContext
+            onSwitchMode: (mode) => ctx.messageSender.sendEditorAction('setMode', mode),
         });
         ctx.mindmapApp.setTheme(ctx.currentTheme);
         ctx.mindmapApp.setSettings(readMindmapSettings());
@@ -841,13 +874,15 @@ export async function enterMindmapMode(): Promise<void> {
 /**
  * 退出导图模式：隐藏导图容器、恢复文本容器；CM 状态（撤销栈/光标/滚动）原样保留。
  */
-export function leaveMindmapMode(): void {
+export function leaveMindmapMode(formatLayout = false): void {
     // 必须在 setActive(false) 之前取：它会 clearSelection()，之后就只剩
     // 「视口中心」这一条线索了。优先级：选中/编辑节点 → 视口中心节点。
-    const focusLine = ctx.mindmapApp?.getFocusLine0() ?? null;
-    getMindmapHost().hidden = true;
+    const host = getMindmapHost();
+    const originalLine = host.hidden ? null : ctx.mindmapApp?.getFocusLine0() ?? null;
+    host.hidden = true;
     getOrCreateEditorHost().hidden = false;
     ctx.mindmapApp?.setActive(false);
+    const focusLine = formatVisualEditsOnReturn(formatLayout, originalLine);
     // 容器从 display:none 恢复后让 CM 重新测量
     requestAnimationFrame(() => {
         const view = ctx.editor?.getView();
@@ -912,14 +947,17 @@ export async function enterSlidesMode(): Promise<void> {
                     ctx.outlinePanel?.setActiveLine(line0 + 1);
                 }
             },
-            // 物理屏幕全屏：webview 是沙箱 iframe，requestFullscreen 被拒时
-            // 让扩展宿主执行 F11 同款的窗口全屏命令
-            onWindowFullscreen: (on) => {
+            // 传当前文档快照和起始页，扩展宿主在独立屏幕窗口放映。
+            onOpenPresentation: (content, startLine, fontSize) => {
                 ctx.vscode.postMessage({
                     type: MESSAGE_TYPES.SLIDES_FULLSCREEN,
-                    on,
+                    content,
+                    startLine,
+                    fontSize,
                 });
             },
+            // 右键菜单「切换模式」：与标题栏同一条 editorAction: setMode
+            onSwitchMode: (mode) => ctx.messageSender.sendEditorAction('setMode', mode),
         });
         ctx.slidesApp.setEditorTheme(ctx.currentTheme);
         ctx.slidesApp.applySettings();
@@ -948,16 +986,17 @@ export async function enterSlidesMode(): Promise<void> {
  *
  * 切回文本时尽量回到当前页第一行，保持和导图一致的「位置连续」体验。
  */
-export function leaveSlidesMode(): void {
+export function leaveSlidesMode(formatLayout = false): void {
     const host = getSlidesHost();
     // 先收起卡片栏（内部会失焦提交正在编辑的卡片），再离开幻灯片
     slidesCardsHost.rail?.setHostVisible(false);
-    const line = ctx.slidesApp?.getCurrentLine0() ?? null;
+    const originalLine = host.hidden ? null : ctx.slidesApp?.getCurrentLine0() ?? null;
     ctx.slidesApp?.setActive(false);
     // 大纲恢复成普通行号显示
     ctx.outlinePanel?.setMetaProvider(null);
     host.hidden = true;
     getOrCreateEditorHost().hidden = false;
+    const line = formatVisualEditsOnReturn(formatLayout, originalLine);
     requestAnimationFrame(() => {
         const view = ctx.editor?.getView();
         view?.requestMeasure();
@@ -977,6 +1016,9 @@ export function leaveSlidesMode(): void {
 export async function applyEditorMode(mode: EditorMode): Promise<void> {
     const previousMode = ctx.currentEditorMode;
     ctx.currentEditorMode = mode;
+    // 切模式会隐藏 / 重建当前编辑器，旧选区坐标与宿主视图都失效：
+    // 浮动工具栏先收起，新模式下重新选字才会再出现
+    ctx.selectionToolbar?.hide();
     // 卡片栏挂在视图容器上，不随 #editor 隐藏：切模式先收起
     // （setHostVisible(false) 会先失焦提交正在编辑的卡片）
     hideQuickCards();
@@ -991,10 +1033,14 @@ export async function applyEditorMode(mode: EditorMode): Promise<void> {
         await enterSlidesMode();
         return;
     }
-    leaveSlidesMode();
-    leaveMindmapMode();
+    const returningToLive = mode === 'live' && (previousMode === 'mindmap' || previousMode === 'slides');
+    if (returningToLive) {
+        ctx.editor?.setMode('live');
+    }
+    leaveSlidesMode(returningToLive && previousMode === 'slides');
+    leaveMindmapMode(returningToLive && previousMode === 'mindmap');
     if (ctx.editor && ctx.editor.isReady()) {
-        ctx.editor.setMode(mode);
+        if (!returningToLive) ctx.editor.setMode(mode);
         // 三个文本模式互切：永远回到最近一次光标 / 鼠标位置。
         // 切出 / 切入导图、幻灯片时不插手 —— 它们有自己的位置恢复逻辑。
         // setMode 重配了装饰，行高与折行都会变，等一帧重新测量后再滚，

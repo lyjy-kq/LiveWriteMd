@@ -79,9 +79,9 @@ export const lightTheme: Extension = EditorView.theme(
         // Root editor container — LiveWriteMD独自カラー
         '&': {
             // 浅色主题的兜底值要和主题一致：原来错用了深色的 #1e1e1e / #d4d4d4，
-            // 一旦 VS Code 变量缺失会变成「白底配浅字」；正文色本身仍跟随主题。
+            // 一旦 VS Code 变量缺失会变成「白底配浅字」。正文色单独提供配置。
             backgroundColor: 'var(--vscode-editor-background, #ffffff)',
-            color: 'var(--vscode-editor-foreground, #24292e)',
+            color: 'var(--livewritemd-body-color-light, #000000)',
             height: '100%',
             // 中英文字体设置合成到 --livewritemd-editor-font-family；
             // 未设置时逐层回退，和改造前完全一致。代码块不走这条规则。
@@ -129,11 +129,11 @@ export const lightTheme: Extension = EditorView.theme(
             backgroundColor: 'transparent',
         },
 
-        // Selection mark decoration (codeBlockSelectionPlugin)
-        '.cm-codeblock-selected': {
-            backgroundColor: 'rgba(0, 120, 215, 0.3)',
-            borderRadius: '2px',
+        // 按视觉行绘制的选区背景（codeBlockSelectionPlugin）。
+        '.cm-lwm-selection': {
+            backgroundColor: 'var(--deck-selection, rgba(0, 120, 215, 0.3))',
         },
+        '.cm-lwm-selection-layer': { mixBlendMode: 'multiply' },
         // Widget selection highlight (replace-decoration widgets)
         '.cm-widget-selected': {
             outline: '2px solid rgba(0, 120, 215, 0.5)',
@@ -291,7 +291,8 @@ export const darkTheme: Extension = EditorView.theme(
         // Root editor container — LiveWriteMD独自カラー
         '&': {
             backgroundColor: 'var(--vscode-editor-background, #1e1e1e)',
-            color: 'var(--vscode-editor-foreground, #d4d4d4)',
+            // 深色正文用更亮的近白色；live 与 map 的 mini-CM 共用此主题。
+            color: 'var(--livewritemd-body-color-dark, #eeeeee)',
             height: '100%',
             // 中英文字体设置合成到 --livewritemd-editor-font-family；
             // 未设置时逐层回退，和改造前完全一致。代码块不走这条规则。
@@ -337,11 +338,11 @@ export const darkTheme: Extension = EditorView.theme(
             backgroundColor: 'transparent',
         },
 
-        // Selection mark decoration (codeBlockSelectionPlugin)
-        '.cm-codeblock-selected': {
-            backgroundColor: 'rgba(38, 118, 220, 0.55)',
-            borderRadius: '2px',
+        // 按视觉行绘制的选区背景（codeBlockSelectionPlugin）。
+        '.cm-lwm-selection': {
+            backgroundColor: 'var(--deck-selection, rgba(38, 118, 220, 0.55))',
         },
+        '.cm-lwm-selection-layer': { mixBlendMode: 'screen' },
         // Widget selection highlight (replace-decoration widgets)
         '.cm-widget-selected': {
             outline: '2px solid rgba(38, 118, 220, 0.6)',

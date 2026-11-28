@@ -50,6 +50,8 @@ export function render(panel: OutlinePanel): void {
 export function renderNodes(panel: OutlinePanel, nodes: OutlineNode[], activeNodeId: string | null): string {
     return nodes
         .map((node) => {
+            const title = node.displayNumber ? `${node.displayNumber} ${node.text}` : node.text;
+            const escapedTitle = panel.escapeHtml(title);
             const accentIndex = (node.level - 1) % OUTLINE_LEVEL_ACCENT_PALETTE.length;
             const accent = OUTLINE_LEVEL_ACCENT_PALETTE[accentIndex];
             const isCollapsed = panel.collapsedNodeIds.has(node.id);
@@ -77,11 +79,11 @@ export function renderNodes(panel: OutlinePanel, nodes: OutlineNode[], activeNod
                         data-outline-action="jump"
                         data-level="${node.level}"
                         data-line="${node.line}"
-                        data-outline-title="${panel.escapeHtml(node.text)}"
+                        data-outline-title="${escapedTitle}"
                         data-active="${isActive ? 'true' : 'false'}"
                         role="button"
                         tabindex="0"
-                        aria-label="跳转到第 ${node.line} 行：${panel.escapeHtml(node.text)}"
+                        aria-label="跳转到第 ${node.line} 行：${escapedTitle}"
                     >
                         <span
                             class="outline-toggle${hasChildren ? '' : ' outline-toggle-spacer'}"
@@ -91,7 +93,7 @@ export function renderNodes(panel: OutlinePanel, nodes: OutlineNode[], activeNod
                             aria-hidden="true"
                         >${toggleIcon}</span>
                         ${indentGuides}
-                        <span class="outline-label">${panel.escapeHtml(node.text)}</span>
+                        <span class="outline-label">${escapedTitle}</span>
                         <span class="outline-meta">${panel.escapeHtml(
                             panel.metaLabel(node.line)
                         )}</span>

@@ -359,7 +359,8 @@ function bandGeometry(
  */
 export function createListIndentStyle(
     guides: IndentGuide[],
-    hangPx: number
+    hangPx: number,
+    indentPx = -hangPx
 ): string {
     const decls: string[] = [];
 
@@ -370,7 +371,7 @@ export function createListIndentStyle(
         // LINE_PADDING_PX 是变量缺省时的兜底，右内边距不受影响
         decls.push(
             `padding-left:calc(var(--livewritemd-line-padding-left, ${LINE_PADDING_PX}px) + ${hangPx.toFixed(2)}px)`,
-            `text-indent:${(-hangPx).toFixed(2)}px`
+            `text-indent:${indentPx.toFixed(2)}px`
         );
     }
 

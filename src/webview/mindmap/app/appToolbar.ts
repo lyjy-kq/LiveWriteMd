@@ -1,5 +1,8 @@
 /**
- * MindMapApp 协作模块（从 mindmapApp.ts 拆出）：浮动工具条：单节点工具条 / 多选操作条 / 添加-拆分-删除三级菜单 / 定位。
+ * MindMapApp 协作模块（从 mindmapApp.ts 拆出）：浮动工具条：单节点工具条 / 多选操作条 / 添加-删除三级菜单 / 定位。
+ *
+ * 「拆分」入口已迁到选中文字浮动工具栏（webview/editing/selectionToolbar），
+ * 本模块不再提供拆分按钮。
  *
  * 全部是原 MindMapApp 方法，this 换成第一参数 app；跨模块调用走 app 上的薄包装方法。
  *
@@ -7,8 +10,7 @@
  */
 
 import type { MindMapApp } from '../mindmapApp.js';
-import { addNode, clampHeading } from '.././edit/add.js';
-import type { NewNodeSpec } from '.././edit/add.js';
+import { addNode, canAddSibling, clampHeading, type NewNodeSpec } from '../edit/add.js';
 import { isMediaKind } from '.././edit/rename.js';
 import { countSubtreeNodes } from '.././edit/shared.js';
 import { findNodeByUid as findTreeNodeByUid } from '../edit/shared.js';
@@ -39,9 +41,8 @@ export function createToolbar(app: MindMapApp) : void {
     pasteButton.title = '把剪贴板内容解析成节点，挂到当前节点下面（Ctrl+V）';
     bar.appendChild(pasteButton);
     bar.appendChild(app.createDeleteMenu());
-    // 「拆分」：只在编辑态选中了文字时出现（见 refreshSplitButton）。
-    // 主按钮 = 拆到子节点；悬停二级菜单可选拆到兄弟节点。
-    bar.appendChild(app.createSplitMenu());
+    // 「拆分」入口已迁到选中文字浮动工具栏（selectionToolbar）：
+    // 它只在编辑态有文字选区时出现，和选区那套快照同源，不再有双入口。
     // 工具条上的按下事件不要漏给画布（避免触发平移/选中）。
     // 还要 preventDefault 挡住默认的焦点转移：点按钮时编辑中的节点
     // 不该失焦（失焦会立刻 blur 提交会话，「拆分到子节点」这类
@@ -71,27 +72,8 @@ export function createToolbar(app: MindMapApp) : void {
             app.deleteFromMenu(delItem);
             return;
         }
-        // 拆分的二级菜单项（拆到子节点 / 拆到兄弟节点）
-        const splitItem = target.closest<HTMLElement>('[data-split]');
-        if (splitItem) {
-            if (app.splitCapture) {
-                app.splitSelection(
-                    app.splitCapture,
-                    splitItem.dataset.split === 'sibling' ? 'sibling' : 'child'
-                );
-            }
-            return;
-        }
         const button = target.closest<HTMLButtonElement>('button[data-act]');
         if (!button) return;
-        if (button.dataset.act === 'split') {
-            // 拆分不依赖 selectedUid（编辑会话可能已被失焦提交掉），
-            // 全靠选区变化时备好的快照；主按钮 = 拆到子节点
-            if (app.splitCapture) {
-                app.splitSelection(app.splitCapture, 'child');
-            }
-            return;
-        }
         if (button.dataset.act === 'paste') {
             // 粘贴是异步的（要读系统剪贴板），且不依赖编辑会话
             void app.pasteFromClipboard();
@@ -194,7 +176,10 @@ export function createMultiToolbar(app: MindMapApp) : void {
 export function updateMultiBar(app: MindMapApp) : void {
     const bar = app.multiBarEl;
     if (!bar) return;
-    const count = app.multiSelected.size;
+    // 根节点（uid "0" / 文件名）永远不可删（deleteMultiSelected 会过滤掉），
+    // 所以「删除 N 项」的计数不能把它算进去；Ctrl+A 全选时集合里必然有它。
+    // 只选中根节点时没有可批量操作的节点，操作条不出现（复制仍可走 Ctrl+C）。
+    const count = [...app.multiSelected].filter((uid) => uid !== '0').length;
     if (count === 0) {
         bar.style.display = 'none';
         app.pendingDeleteMulti = false;
@@ -218,6 +203,9 @@ export function updateMultiBar(app: MindMapApp) : void {
  * 多选经常跨越好几层（框选一列 / Ctrl 点散点），固定在顶部会离
  * 操作对象很远；贴到最下面那个节点的下缘，和单节点工具条
  * 「跟着节点走」的体感一致。
+ *
+ * 位置要夹在容器可视区域内：Ctrl+A 全选时最下面的节点可能在视口外，
+ * 不夹的话操作条会跟着跑到屏幕外，「已选中 N 项」完全看不到。
  */
 export function positionMultiBar(app: MindMapApp) : void {
     const bar = app.multiBarEl;
@@ -235,8 +223,12 @@ export function positionMultiBar(app: MindMapApp) : void {
         }
     }
     if (bottom === -Infinity) return;
-    bar.style.left = `${left}px`;
-    bar.style.top = `${bottom + 6}px`;
+    const margin = 4;
+    // 夹取范围按容器（工具条的定位父级）算；bar 刚切成 flex，量得到尺寸
+    const maxLeft = Math.max(margin, app.container.clientWidth - bar.offsetWidth - margin);
+    const maxTop = Math.max(margin, app.container.clientHeight - bar.offsetHeight - margin);
+    bar.style.left = `${Math.min(Math.max(margin, left), maxLeft)}px`;
+    bar.style.top = `${Math.min(Math.max(margin, bottom + 6), maxTop)}px`;
 }
 
 
@@ -340,42 +332,6 @@ export function createAddMenu(app: MindMapApp, act: 'child' | 'sibling', label: 
  * 实现方式与「＋子节点 / ＋兄弟」完全一致（`.lwm-tool-menu`），
  * 显示/隐藏交给 CSS 的 :hover，不额外维护开关状态。
  */
-/**
- * 「拆分」按钮 + 悬浮二级菜单（拆到子节点 / 拆到兄弟节点）。
- *
- * 主按钮点击 = 拆到子节点（最常用）。整个菜单只在编辑态有文字
- * 选区时可见（refreshSplitButton 控制），因为拆分作用的对象是
- * 选区而不是节点本身。
- */
-export function createSplitMenu(app: MindMapApp) : HTMLDivElement {
-    const wrap = document.createElement('div');
-    wrap.className = 'lwm-tool-menu';
-    wrap.dataset.menu = 'split';
-    wrap.style.display = 'none';
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.dataset.act = 'split';
-    button.textContent = '拆分';
-    button.title = '把选中的文字剪到一个新的子节点里；悬停可选拆到兄弟节点';
-    wrap.appendChild(button);
-
-    const popup = document.createElement('div');
-    popup.className = 'lwm-tool-popup';
-    const addItem = (act: 'child' | 'sibling', text: string, title: string): void => {
-        const item = document.createElement('button');
-        item.type = 'button';
-        item.dataset.split = act;
-        item.textContent = text;
-        item.title = title;
-        popup.appendChild(item);
-    };
-    addItem('child', '拆分到子节点', '选中文字剪成一个新子节点');
-    addItem('sibling', '拆分到兄弟节点', '选中文字剪成当前节点后面的同级节点');
-    wrap.appendChild(popup);
-    return wrap;
-}
-
-
 export function createDeleteMenu(app: MindMapApp) : HTMLDivElement {
     const wrap = document.createElement('div');
     wrap.className = 'lwm-tool-menu';
@@ -427,7 +383,7 @@ export function createDeleteMenu(app: MindMapApp) : HTMLDivElement {
  *
  * - 标题：默认标题层级只有 H1 / H2 ——
  *   H1 加子节点 = H2；**H2 加子节点 = 普通文本**（不再一直往 H3/H4 深处堆）；
- *   加兄弟仍是同级标题。键盘 Tab / Enter 走 addChildNode / addSiblingNode，
+ *   加兄弟仍是同级标题。选中节点时按 Enter 也走这里，Tab 则走 addChildNode，
  *   两条入口保持同一口径（菜单里显式选「标题」仍可插 H3/H4）。
  * - 列表：列表项本身（有序 / 无序跟随当前项，addNode 里已处理）。
  * - 根节点（文件名）：子节点 = 一级标题，与 Tab 的行为一致。
@@ -538,8 +494,7 @@ export function showToolbar(app: MindMapApp, uid: string) : void {
     // 段落（文本叶子）也能加子节点：addNode 会先把它升级成列表项。
     // 媒体 / meta 仍是真叶子（代码块、表格里塞不进子节点）。
     const childDisabled = kind === 'meta' || media;
-    // 段落 / 媒体现在支持加兄弟（普通文本节点），root 与元数据仍不行
-    const siblingDisabled = kind === 'root' || kind === 'meta';
+    const siblingDisabled = !canAddSibling(kind);
     setDisabled('child', childDisabled);
     setDisabled('sibling', siblingDisabled);
     // 粘贴 = 加子节点的一种，禁用口径与「＋子节点」一致（root 除外：

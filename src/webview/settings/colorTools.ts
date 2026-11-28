@@ -72,7 +72,7 @@ const COLOR_SAMPLE_SELECTOR: Record<string, string> = {
     tableHeaderBackground: '.cm-md-table-header .cm-md-tcell',
     tableStripeBackground: '.cm-md-tcell',
     tableSelectedBackground: '.cm-md-tcell-selected',
-    bulletColor: '.cm-md-bullet',
+    bulletColor: '.cm-md-bullet, .cm-md-list-prefix',
     checkboxAccent: '.cm-md-checkbox',
 };
 
@@ -88,6 +88,15 @@ const BACKGROUND_KEYS = new Set([
  * 读取某颜色设置当前实际生效的颜色（自动状态下用于取色器占位显示）。
  */
 export function sampleEffectiveColor(key: string): string | null {
+    // 两个正文颜色同时出现在面板中。读取各自的变量与默认色，
+    // 避免用当前页面的主题给另一主题的取色器显示错误的颜色。
+    if (key === 'bodyColorLight' || key === 'bodyColorDark') {
+        const light = key === 'bodyColorLight';
+        const value = getComputedStyle(document.documentElement).getPropertyValue(
+            light ? '--livewritemd-body-color-light' : '--livewritemd-body-color-dark'
+        ).trim();
+        return value ? toHexColor(value) : light ? '#000000' : '#eeeeee';
+    }
     const selector = COLOR_SAMPLE_SELECTOR[key];
     if (!selector) return null;
     const el = document.querySelector(selector);

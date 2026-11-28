@@ -6,12 +6,13 @@
 
 import { collectDetailsDecorations, isRenderableHtmlBlock } from './collectBlocks.js';
 import { addImageLineDecoration, isImageOnOwnLine, isWidgetBackedNode } from './collectInline.js';
-import { HeadingAnchor, headingAnchorsOf } from './collectLinks.js';
+import { HeadingAnchor, headingAnchorsOf, shouldRevealLinkSource } from './collectLinks.js';
 import { collectListIndentDecorations } from './listIndentDecorations.js';
 import { updateImageTitleInSource, updateImageWidthInSource, updateMermaidTitleInSource, updateMermaidWidthInSource } from './sourceWriteback.js';
 import { matchHeadingIndex } from '../../../../shared/link/internalLink.js';
 import { blockquoteLevelDecos, boldMarkDeco, codeMarkDeco, headingLineDecos, hideDeco, italicMarkDeco, strikethroughMarkDeco } from './decor/decorations.js';
 import { isInlineRenderable, isWithinActiveInline } from './inline/focusMarks.js';
+import { isNumberedDashItem } from './listPrefixes.js';
 import { parseInlineImageTag } from './inline/inlineEngine.js';
 import { collectMathSourceRanges } from './math/mathCollect.js';
 import { CODE_BLOCK_LINE_SEPARATOR_STYLE, createCodeBlockHangingIndentStyle, createCodeBlockIndentStyle, getCodeBlockIndentInfo } from './measure/codeIndent.js';
@@ -188,7 +189,8 @@ export function applyTreeDecorations(
      * 量圆点宽度用的字体环境（窗口遍由 ViewPlugin 传入当前视图的正文样式）。
      * block 遍在 EditorState.create 阶段跑、拿不到视图，传 null 走全局口径。
      */
-    env: MeasureEnv | null = null
+    env: MeasureEnv | null = null,
+    numberedQuoteLines?: ReadonlySet<number>
 ): void {
     // 本范围内所有公式源码区间：下面 enter 用它屏蔽其他修饰。
     // 两遍（block 整篇 / inline 窗口）各算一次，与 range 对齐。
@@ -280,14 +282,21 @@ export function applyTreeDecorations(
                 return false;
             }
 
-            if (from < focusedRange.to && to > focusedRange.from) {
+            const insideActiveInline = activeInlineNode !== null &&
+                from >= activeInlineNode.from && to <= activeInlineNode.to &&
+                isWithinActiveInline(nodeRef.node, activeInlineNode);
+            if ((from < focusedRange.to && to > focusedRange.from) || insideActiveInline) {
                 // 落在行级强制区间（mousedown 待选 / 双击钉住）时，即使是空选区
                 // 也不许走渲染态：整行必须是源码，坐标和长度才能稳定
                 const canRenderInFocus =
                     state.selection.main.empty &&
                     !isForcedSourceRange(state, from, to) &&
-                    isInlineRenderable(nodeRef.node) &&
-                    !isWithinActiveInline(nodeRef.node, activeInlineNode);
+                    // 链接独立处理显隐，不参与其他行内格式的字号补偿。
+                    // 光标只在同一行普通文字中时，仍然渲染该链接。
+                    (isInlineRenderable(nodeRef.node) ||
+                        ((name === 'Link' || name === 'Autolink') &&
+                            !shouldRevealLinkSource(state, from, to, focusedRange))) &&
+                    !insideActiveInline;
                 // 表格 / 图片 / Mermaid：单击保持渲染态，只有双击进源码模式才显示原文
                 const keepWidgetRendered = isWidgetBackedNode(nodeRef.node, state);
                 if (!canRenderInFocus && !keepWidgetRendered) {
@@ -315,6 +324,7 @@ export function applyTreeDecorations(
                 // === HIDE MARKERS ===
 
                 case 'HeaderMark': {
+                    if (nodeRef.node.parent?.name.startsWith('ATXHeading')) break;
                     // Setext 标题的下划线（`---` / `===`）也是一个 HeaderMark。
                     const parent = nodeRef.node.parent;
                     if (parent && parent.name.startsWith('SetextHeading')) {
@@ -349,6 +359,7 @@ export function applyTreeDecorations(
                 }
 
                 case 'QuoteMark': {
+                    if (numberedQuoteLines?.has(state.doc.lineAt(from).from)) break;
                     // 快速卡片结束围栏（单独的 `>>>` 行）按普通文字原样显示：
                     // 三个 `>` 不压 0 宽，否则整行会变成一个空的引用行，
                     // 用户就看不到卡片的结束标记了（`<<<` 行本来也是可见的）。
@@ -369,6 +380,7 @@ export function applyTreeDecorations(
                     if (text === '-' || text === '*' || text === '+') {
                         // TaskMarker 包在 Task 节点里（非 ListItem 直接子节点）
                         const itemNode = nodeRef.node.parent;
+                        if (itemNode && isNumberedDashItem(itemNode, text)) break;
                         const isTask = !!itemNode?.getChild('Task');
                         if (isTask) {
                             // 任务项：圆点冗余，把 "- " 整段隐藏，复选框顶到该列
@@ -487,7 +499,7 @@ export function applyTreeDecorations(
                     const endLine = state.doc.lineAt(to);
                     for (let ln = startLine.number; ln <= endLine.number; ln++) {
                         const line = state.doc.line(ln);
-                        if (line.text.trim() === '') continue;
+                        if (line.text.trim() === '' || numberedQuoteLines?.has(line.from)) continue;
                         // 快速卡片结束围栏（单独的 `>>>` 行）不是引用：
                         // 不套引用样式，让它和 `<<<` 行一样按普通文字显示。
                         // 这里 `continue` 而不是 break：万一同一个引用块里还有别的行，
@@ -528,7 +540,9 @@ export function applyTreeDecorations(
                             // 折叠态：行首 ListMark（"- " / "1. "）整段隐藏。
                             // 折叠箭头只在行号位（gutter）显示，正文不再画 chevron。
                             const listMark = syntaxNode.getChild('ListMark');
-                            if (listMark) {
+                            if (listMark && !isNumberedDashItem(
+                                syntaxNode, state.doc.sliceString(listMark.from, listMark.to)
+                            )) {
                                 const afterChar = state.doc.sliceString(
                                     listMark.to,
                                     listMark.to + 1
@@ -847,7 +861,7 @@ export function applyTreeDecorations(
 
                 case 'URL': {
                     // 内联链接的地址子节点：渲染态已在 Link 分支处理，
-                    // 聚焦行时它以源码文字显示——都不走这里的裸网址渲染，
+                    // 编辑链接时它以源码文字显示——都不走这里的裸网址渲染，
                     // 否则聚焦时括号里的网址会被涂成绿色链接样式
                     if (nodeRef.node.parent?.name === 'Link') break;
                     const bareUrl = state.doc.sliceString(from, to);

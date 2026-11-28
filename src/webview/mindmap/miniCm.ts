@@ -27,6 +27,7 @@ import { EditorView, keymap, Decoration, type DecorationSet } from '@codemirror/
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { markdownKeymap } from '../codemirror/extensions/keymap.js';
+import { listBackspace } from '../codemirror/extensions/listEnter.js';
 import {
     LanguageDescription,
     syntaxHighlighting,
@@ -39,6 +40,8 @@ import {
     livePreviewEditAddons,
 } from '../codemirror/extensions/livePreview/plugin.js';
 import { codeBlockSelectionPlugin } from '../codemirror/extensions/livePreview/decor/codeBlockSelection.js';
+import { headingNumberOverride } from '../codemirror/extensions/livePreview/headingPrefixes.js';
+import { listNumbersByLine } from '../codemirror/extensions/livePreview/listPrefixes.js';
 import { tableEditBridge } from '../codemirror/extensions/livePreview/table/tableHoverControls.js';
 import { runTableCommand } from '../codemirror/extensions/livePreview/table/tableCommands.js';
 import {
@@ -115,6 +118,10 @@ function getMarkdownSupport(
 export interface NodeDisplayOptions {
     /** 显示文档（完整 md 源码：文本节点是行内容，媒体节点含围栏）。 */
     doc: string;
+    /** 首行标题的全文编号。null 表示保留无编号显示。 */
+    headingNumber?: string | null;
+    /** 片段中需要继承原文编号的列表项，按片段行号索引。 */
+    listNumbers?: ReadonlyMap<number, string>;
     /**
      * 是否在末尾加隐藏哨兵空行。
      *
@@ -158,6 +165,8 @@ export interface NodeDisplay {
     readonly view: EditorView;
     /** 原始显示文档（不含哨兵换行）：缓存键与提交比对用。 */
     readonly sourceDoc: string;
+    readonly headingNumber?: string | null;
+    readonly listNumbers?: ReadonlyMap<number, string>;
     /** 是否带哨兵行。 */
     readonly sentinel: boolean;
     /** 当前是否处于编辑态（翻转中）。 */
@@ -268,6 +277,8 @@ export function createNodeDisplay(options: NodeDisplayOptions): NodeDisplay {
     const bridgeRef: { display: NodeDisplay | null } = { display: null };
 
     const extensions = [
+        options.headingNumber === undefined ? [] : headingNumberOverride.of(options.headingNumber),
+        options.listNumbers ? listNumbersByLine.of(options.listNumbers) : [],
         // 只读显示：不可编辑（选区仍然可用，行内展开靠的就是选区）
         editableComp.of(EditorView.editable.of(false)),
         readOnlyComp.of(EditorState.readOnly.of(true)),
@@ -277,10 +288,7 @@ export function createNodeDisplay(options: NodeDisplayOptions): NodeDisplay {
         options.theme === 'light' ? lightTheme : darkTheme,
         // 高度随内容（截断交给节点 CSS）
         NODE_SIZING_THEME,
-        // 选区高亮：主编辑器把 drawSelection 的矩形层藏起来，靠这个插件
-        // 用 mark 装饰画选中文字（含代码块 / 行内元素 / widget 高亮）。
-        // 节点 CM 以前漏了它 —— 鼠标拖选时 CM 的选区状态其实变了，但屏幕上
-        // 没有任何高亮，看起来就是「节点里的文字根本选不中」。
+        // 复用主编辑器按视觉行绘制的选区及 widget 高亮。
         codeBlockSelectionPlugin,
         // 表格边缘「+」的执行桥：显示态是只读的（editable=false），
         // runTableCommand 会直接拒绝。这里在真正执行命令的那一下临时
@@ -395,6 +403,8 @@ export function createNodeDisplay(options: NodeDisplayOptions): NodeDisplay {
         container,
         view,
         sourceDoc: options.doc,
+        headingNumber: options.headingNumber,
+        listNumbers: options.listNumbers,
         sentinel,
         get editing(): boolean {
             return editing;
@@ -507,6 +517,7 @@ export function createNodeDisplay(options: NodeDisplayOptions): NodeDisplay {
                                 },
                                 ...(enterBinding ? [enterBinding] : []),
                                 ...(shiftEnterBinding ? [shiftEnterBinding] : []),
+                                { key: 'Backspace', run: listBackspace },
                             ])
                         ),
                         // 文档变化通知：普通段落回车新增一行、长行自动折行后，

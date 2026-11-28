@@ -9,7 +9,7 @@
  *
  * ## 三条规则
  *
- * 1. **行内元素（加粗 / 斜体 / 删除线 / 行内代码 / 链接）**
+ * 1. **行内元素（加粗 / 斜体 / 删除线 / 行内代码）**
  *    光标落进哪个元素，就只展开哪一个，其余元素照常渲染（标记隐藏、内容上样式）。
  *    拖选时（非空选区）整块退回源码，这一块里的元素**每一个都挂同一套缩放补偿**
  *    （不只是被选中的那些，见 collectSourceModeInlineNodes），
@@ -21,17 +21,8 @@
  *    也顺手消掉了行高变化：等宽字体的 ascent/descent 比正文比例字体高，之前会把这行
  *    和下一行一起顶下去一点。
  *
- *    代价是纯文本比渲染态宽得多，于是整体挂一个 `font-size: 缩放` 把宽度压回来
- *    —— 缩放和字距怎么算、为什么短元素补不齐，见 openScale.ts。
- *
- *    **行内代码不缩字号**：它渲染态自带 12px 的底色内边距，已经替两个反引号
- *    「付过账」了，源串只多出几个像素，收紧一点字距就能对齐；
- *    展开后字号也保持和渲染态一样（0.95em），所以点进去的那一下
- *    字号不变、宽度不变，只是多露出两个反引号。
- *
- *    链接是这条规则的特例：`](地址)` 通常比链接文字长得多，整段露出来会把
- *    整行推出去很远，所以光标停在链接文字里时只露 `[文字]`，地址继续隐藏；
- *    确实要改地址（光标移到地址里）时才整段展开。
+ *    单行先用字号和字距把源码排到目标附近，再在末尾定界符上补齐余差。
+ *    开启软换行时复核整行和后续文字的位置。链接的显隐单独处理。
  *
  * 2. **块级标记（`# `、`> `、代码块围栏）**
  *    标题的 `# ` 用「光标落在这一行就展开」，露出来的标记就占在行首，
@@ -49,17 +40,6 @@
  *    只剩「围栏 + 纯文本的代码」——用户要求的是「点哪儿整块都变成文本模式，
  *    没有背景色」。其它行级样式照旧，免得点一下标题行、整行字号跳一下。
  *
- * ## 元素越短越难补，但**只会偏宽、不会偏窄**
- *
- * `**加粗**` 这种短元素，4 个标记字符的宽度已经是内容本身的两倍多，
- * 想完全补回来得把字缩到 48%，那样根本看不清。
- * 所以设了一个可读下限 MIN_OPEN_SCALE，宁可留一点点位移，也不把字缩到没法读。
- * 元素越长补偿越充分：十几个字的加粗句、行内代码，基本可以做到零位移。
- *
- * 补不齐时的方向是**固定的**：字号下限 + 字距收紧上限都用满之后，元素只会比
- * 渲染态略宽（后面的字往右挪一两个像素），绝不会比渲染态窄 —— 放宽字距是够用的，
- * 「展开之后这一块比原来还窄」属于算错，不是取舍。
- *
  * @module webview/codemirror/extensions/livePreview/focusMarks
  */
 
@@ -69,7 +49,6 @@ import { Decoration } from '@codemirror/view';
 import type { EditorView } from '@codemirror/view';
 import {
     headingLineDecos,
-    hideDeco,
     srcDelimDeco,
     srcMarkActiveDeco,
     srcMarkDeco,
@@ -79,13 +58,16 @@ import {
     computeOpenScales,
     describeOpenElement,
     isInlineFormatNode,
+    openDelimiterStyle,
+    openElementOnLine,
+    openScaleStyle,
+    readInlineLayout,
+    type InlineLayout,
+    type OpenElementInfo,
+    type OpenScale,
+    type OpenScaleInput,
 } from './openScale.js';
-import type { OpenElementInfo } from './openScale.js';
-import {
-    computeOpenScalesWrapped,
-    createOpenWrapContext,
-    openWrapEligible,
-} from './openWrap.js';
+import { computeOpenScalesWrapped } from './openWrap.js';
 import { isTableLikeBlock, splitRowText } from '../table/tableDetect.js';
 // 引用聚焦的悬挂缩进要叠在「正文与行号线距离」之上（.cm-line 的默认左内边距）
 import { settingsState } from '../../../../settings/settingsState.js';
@@ -176,11 +158,10 @@ export function findActiveInlineNode(state: EditorState, tree: Tree): SyntaxNode
         }
         return null;
     };
-    // 只接受落在光标所在行里的元素：resolveInner 的 side 偏移可能指到
-    // 上一段末尾的元素，那种不能算「光标落进去了」。
-    const lineNumber = state.doc.lineAt(selection.head).number;
+    // 源码中的换行可能穿过同一个格式节点。光标在后续行时依然选中这个节点。
+    const line = state.doc.lineAt(selection.head);
     const onCaretLine = (node: SyntaxNode | null): SyntaxNode | null =>
-        node && state.doc.lineAt(node.from).number === lineNumber ? node : null;
+        node && node.from <= line.to && node.to >= line.from ? node : null;
 
     // ① 常规：光标真正落在元素内部（含标记内部）。
     const inside = onCaretLine(inlineAncestor(tree.resolveInner(selection.head, 0)));
@@ -327,6 +308,8 @@ function collectSourceModeInlineNodes(tree: Tree, focusedRange: ILineRange): Syn
  * @param activeNode - 光标所在的行内元素（由 findActiveInlineNode 算出）
  * @param view - 当前编辑器视图；跨行宽度补偿要按**这个视图**的折行宽度/字体量
  *              （导图节点的 mini-CM 与主编辑器是两套 DOM），不传时退回主编辑器
+ * @param renderWindow - 当前装饰窗口。跨源码行的格式只量窗口里能显示的部分。
+ * @param numberedQuoteLines - 已由列表编号管线固定引用缩进的行。
  * @returns void，结果直接 push 进 decos
  */
 export function collectFocusDecorations(
@@ -335,7 +318,9 @@ export function collectFocusDecorations(
     focusedRange: ILineRange,
     tree: Tree,
     activeNode: SyntaxNode | null,
-    view?: EditorView
+    view?: EditorView,
+    renderWindow?: ILineRange,
+    numberedQuoteLines?: ReadonlySet<number>
 ): void {
     // 只读模式（Viewer）也走完整聚焦展开：ranges.ts 的 editable 总闸放开后，
     // viewer 下 focusedRange 同样是真实区间，行为与实时模式一致（只是不能编辑）。
@@ -379,157 +364,72 @@ export function collectFocusDecorations(
         decos.push((isBlockMarkExposed(from, to) ? srcMarkActiveDeco : srcMarkDeco).range(from, to));
     };
 
-    /**
-     * 挂上宽度补偿那层 span：标记符和内容一起缩，总宽度才回得来。
-     *
-     * **唯独「整格」不挂这层**（见下面的说明）：它会套住整个格子、把格子挤塌。
-     * 不挂的代价只是格子里的 `**` 按原字号显示，内容长过钉子列宽时这一行会折行
-     * —— 宽是列宽钉死的，折行是内容真的变长了，和往格子里多打几个字一样。
-     *
-     * @param info - 元素的展开信息
-     * @param result - 补偿参数：字号倍率、字距 px（来自 computeOpenScales / openWrap）、
-     *                 结尾 margin px（仅 openWrap 跨行路径给出，把后缀精确推回原位）
-     */
-    const pushScaleMark = (
-        info: OpenElementInfo,
-        result: { scale: number; letterSpacing: number; marginRight?: number }
-    ): void => {
-        const { scale, letterSpacing } = result;
-        // margin-right 只在跨行路径有值；0 / undefined 都不写，保持样式最短
-        const margin = result.marginRight;
-        const marginStyle = margin ? `; margin-right:${margin.toFixed(2)}px` : '';
-        decos.push(
-            Decoration.mark({
+    /** 保留源码文本节点供光标定位，整格只挂标记，避免缩放 span 套住单元格。 */
+    const pushSourceMarks = (info: OpenElementInfo, scale?: OpenScale): void => {
+        if (scale?.visualFragments) {
+            let from = info.from;
+            for (const fragment of scale.visualFragments) {
+                const to = from + fragment.length;
+                pushSourceMarks(openElementOnLine(info, from, to), fragment.scale);
+                from = to;
+            }
+            return;
+        }
+        if (scale) {
+            decos.push(Decoration.mark({
                 class: 'cm-md-src-open',
-                attributes: {
-                    style:
-                        `font-size:${scale.toFixed(4)}em; letter-spacing:${letterSpacing.toFixed(3)}px` +
-                        marginStyle,
-                },
-            }).range(info.from, info.to)
-        );
-    };
-
-    /**
-     * 挂上「这一段是展开出来的源码」的说明性装饰：标记符灰化 + 该藏的继续藏。
-     *
-     * 注意：这里**故意不给内容挂渲染样式**。展开态就是纯文本（`**加粗**` 显示成
-     * 6 个普通字符），既是「文本模式只含修饰符和元素内文本」的要求，
-     * 也顺带避免了行内代码换等宽字体把行盒顶高。
-     *
-     * @param info - 元素的展开信息
-     */
-    const pushSourceMarks = (info: OpenElementInfo): void => {
-        // 标记符：灰一点以示区分（这两个装饰都落在元素内部，套不进格子，
-        // 所以「整格」时也照挂）
-        info.marks.forEach((mark) => {
-            if (mark.from < mark.to) {
-                decos.push(srcDelimDeco.range(mark.from, mark.to));
-            }
-        });
-        // 链接地址这类「太长、露出来会把整行推走」的片段继续隐藏
-        info.hidden.forEach((range) => {
-            if (range.from < range.to) {
-                decos.push(hideDeco.range(range.from, range.to));
-            }
-        });
-    };
-
-    /**
-     * 把**一批**行内元素按「展开态」渲染。
-     *
-     * 调用方有两处，语义不同但渲染必须完全一致：
-     * 1. **空选区**：光标所在的那一个元素（`activeNode`）；
-     * 2. **非空选区**：整块里所有行内元素（见 collectSourceModeInlineNodes）
-     *    —— 少了这一路，一拖选字号就弹回原大小，同行的兄弟元素还会大小不一。
-     *
-     * 为什么收一批：缩放要量字宽（一个元素近百个候选字号），而量一次要强制一次
-     * 布局。一批一起算 → 整块只强制一次（见 openScale.computeOpenScales）。
-     *
-     * @param entries - 要展开的元素，以及各自判断链接地址露不露用的依据
-     */
-    const pushOpenElements = (
-        entries: Array<{ node: SyntaxNode; caret: number }>
-    ): void => {
-        // 第一步：解出结构（不含量宽），顺手定下「谁要挂缩放」——
-        // 整格的元素只展开、不缩放（理由见 pushScaleMark）。
-        // node 一并留着：跨行判定要看语法树上的祖先（见 openWrapEligible）
-        const opened = entries
-            .map((entry) => {
-                const info = describeOpenElement(state, entry.node, entry.caret);
-                if (!info) return null;
-                return {
-                    node: entry.node,
-                    info,
-                    scaled: !isWholeTableCell(state, info.from, info.to),
-                };
-            })
-            .filter(
-                (item): item is { node: SyntaxNode; info: OpenElementInfo; scaled: boolean } =>
-                    item !== null
-            );
-        if (opened.length === 0) return;
-
-        // ---------------------------------------------------------------------
-        // 第二步：宽度补偿分两路（详见 openWrap.ts 的文件头说明）
-        // - 跨行（软折行）候选先交给折行模拟：按「行数 + 末行右端」选字号，
-        //   保住元素后面的文字不动、也不让它多占/少占一行；
-        // - 模拟不接管的（渲染态只占一行 / 标题列表表格行 / 前提不满足 / 异常兜底）
-        //   全部回落到单行算法（computeOpenScales），那是逐像素验证过的路径。
-        // 两路结果按 opened 的原顺序合并，挂装饰的方式和以前完全一致。
-        //
-        // 排版环境只在「确实有能接管的候选」时才去量（要量一次折行宽度），
-        // 免得点表格格子这类永远走不到跨行路径的场景白付一次强制布局。
-        // ---------------------------------------------------------------------
-        const scaleResults = new Map<
-            OpenElementInfo,
-            { scale: number; letterSpacing: number; marginRight?: number }
-        >();
-        // openWrap 接管条件：openWrapEligible（纯段落/单逻辑行/无 widget）。
-        // 前缀里的兄弟行内元素由 renderedSegments 按渲染态处理；
-        // 行数风险由各批模拟的「行数守恒」直接验证兜住，不再事先排除
-        const canWrap = (item: { node: SyntaxNode }) => openWrapEligible(state, item.node);
-        const candidates = opened.filter((item) => item.scaled && canWrap(item));
-        // 传入当前视图：mini-CM 的折行宽度/字体与主编辑器不同，
-        // 写死 #editor 会让导图里的跨行补偿整条失效（行数 ±1、后缀被推走）
-        const wrapCtx = candidates.length > 0 ? createOpenWrapContext(view) : null;
-        const fallbackInfos: OpenElementInfo[] = [];
-        const wrappedInfos: OpenElementInfo[] = [];
-        for (const item of opened) {
-            if (!item.scaled) continue;
-            if (wrapCtx && canWrap(item)) {
-                wrappedInfos.push(item.info);
-            } else {
-                fallbackInfos.push(item.info);
-            }
+                attributes: { style: openScaleStyle(info, scale) },
+            }).range(info.from, info.to));
         }
-        const wrappedScales =
-            wrappedInfos.length > 0
-                ? computeOpenScalesWrapped(state, tree, wrapCtx!, wrappedInfos)
-                : [];
-        wrappedInfos.forEach((info, i) => {
-            const result = wrappedScales[i];
-            if (result) {
-                scaleResults.set(info, result);
-            } else {
-                // openWrap 主动让位（渲染态只占一行等）：回落到单行算法
-                fallbackInfos.push(info);
-            }
-        });
-        const fallbackScales = computeOpenScales(state, fallbackInfos);
-        fallbackInfos.forEach((info, i) => {
-            scaleResults.set(info, fallbackScales[i]);
-        });
-
-        // 第三步：逐个挂装饰（scaled 的元素必有一路结果，见上面的分组）
-        for (const item of opened) {
-            if (item.scaled) {
-                pushScaleMark(item.info, scaleResults.get(item.info)!);
-            }
-            pushSourceMarks(item.info);
+        for (const mark of info.marks) {
+            const style = scale ? openDelimiterStyle(scale, mark.to === info.to) : '';
+            const decoration = style
+                ? Decoration.mark({ class: 'cm-md-src-delim', attributes: { style } })
+                : srcDelimDeco;
+            decos.push(decoration.range(mark.from, mark.to));
         }
     };
 
+    const pushOpenElements = (nodes: SyntaxNode[]): void => {
+        const layouts = new Map<number, InlineLayout>();
+        const inputs: OpenScaleInput[] = [];
+        for (const node of nodes) {
+            const info = describeOpenElement(node);
+            if (!info) continue;
+            if (isWholeTableCell(state, info.from, info.to)) {
+                pushSourceMarks(info);
+                continue;
+            }
+            // 跨硬换行的格式在 CodeMirror 中有多个独立行盒，分别量各行的占位。
+            const from = Math.max(info.from, renderWindow?.from ?? info.from);
+            const to = Math.min(info.to, renderWindow?.to ?? info.to);
+            if (from >= to) continue;
+            let line = state.doc.lineAt(from);
+            const lastLine = state.doc.lineAt(to - 1).number;
+            for (;;) {
+                const segment = openElementOnLine(info, line.from, line.to);
+                if (segment.from < segment.to) {
+                    let layout = layouts.get(line.from);
+                    if (!layout) {
+                        layout = readInlineLayout(view, segment.from);
+                        layouts.set(line.from, layout);
+                    }
+                    inputs.push({ info: segment, layout });
+                }
+                if (line.number === lastLine) break;
+                line = state.doc.line(line.number + 1);
+            }
+        }
+        if (inputs.length === 0) return;
+        const singleLine = computeOpenScales(state, inputs);
+        let scales = singleLine;
+        try {
+            scales = computeOpenScalesWrapped(state, tree, inputs, singleLine);
+        } catch (error) {
+            console.warn('[openWrap] 折行补偿测量失败，使用单行补偿', error);
+        }
+        inputs.forEach(({ info }, index) => pushSourceMarks(info, scales[index]));
+    };
     // -------------------------------------------------------------------------
     // 活动元素：整块展开成源码，并整体缩放，使宽度与渲染态一致
     // -------------------------------------------------------------------------
@@ -554,20 +454,10 @@ export function collectFocusDecorations(
         //    显示源码，跟旁边略小的那个一比就像坏了。
         //    注意和下面的单元素分支互斥：两边都挂同一段区间的 cm-md-src-open，
         //    重叠会把字号叠乘。
-        // 活动端统一交给每个元素自己判断：露不露链接地址只看「活动端有没有真的落进
-        // 这个链接里」（见 describeOpenElement）——拖选时活动端在别处，
-        // 链接就跟没被选中时一样只露 `[文字]`，不会被一个长地址把整行撑开。
-        // 待选（pending）阶段光标已经落在按下点：链接地址的显隐按该点判定，
-        // 和单击同一位置时的结果保持一致。
-        pushOpenElements(
-            collectSourceModeInlineNodes(tree, focusedRange).map((node) => ({
-                node,
-                caret: selection.head,
-            }))
-        );
-    } else if (activeNode && activeNode.from >= focusedRange.from && activeNode.to <= focusedRange.to) {
+        pushOpenElements(collectSourceModeInlineNodes(tree, focusedRange));
+    } else if (activeNode && activeNode.from < focusedRange.to && activeNode.to > focusedRange.from) {
         // ② 光标（空选区）常态：只有光标所在的那一个元素展开
-        pushOpenElements([{ node: activeNode, caret: selection.head }]);
+        pushOpenElements([activeNode]);
     }
 
     // -------------------------------------------------------------------------
@@ -596,40 +486,14 @@ export function collectFocusDecorations(
                       ? 1
                       : 2;
                 const lineFrom = state.doc.lineAt(from).from;
-                const marks = node.getChildren('HeaderMark');
-                // 光标落在这一行标题里（不只是落在 `#` 字符上）就把 `#` 露出来——
-                // 「点标题不动、看不到修饰符」的问题就出在这里。
-                const caretInHeading =
-                    name.startsWith('ATXHeading') &&
-                    marks.length > 0 &&
-                    selection.head >= from &&
-                    selection.head <= to;
-
-                if (caretInHeading) {
-                    // 只把 `#` 露出来，不做任何位置补偿：露出来的标记就占在行首，
-                    // 标题文字整体右移一个 `# ` 的宽度。之前用负 text-indent 把标记
-                    // 顶进正文左侧的留白里（标题纹丝不动），但留白只有 32px，
-                    // 开行号栏时标记会压到行号上，比整行右移更难接受。
-                    // 类名和 decorations.ts 的 headingLineDecos 保持一致。
-                    decos.push(
-                        Decoration.line({
-                            class: `cm-md-heading cm-md-heading-${level}`,
-                        }).range(lineFrom)
-                    );
-                    marks.forEach((mark) => {
-                        const after = state.doc.sliceString(mark.to, mark.to + 1);
-                        decos.push(
-                            srcMarkActiveDeco.range(mark.from, after === ' ' ? mark.to + 1 : mark.to)
-                        );
-                    });
-                } else {
-                    const levelDeco = headingLineDecos[level];
-                    if (levelDeco) decos.push(levelDeco.range(lineFrom));
-                    // 首尾的 `#`（以及 `# ` 后面那个空格）平时压 0 宽
-                    marks.forEach((mark) => {
-                        const after = state.doc.sliceString(mark.to, mark.to + 1);
-                        pushBlockMark(mark.from, after === ' ' ? mark.to + 1 : mark.to);
-                    });
+                if (name.startsWith('ATXHeading')) {
+                    decos.push(headingLineDecos[level].range(lineFrom));
+                    return;
+                }
+                decos.push(headingLineDecos[level].range(lineFrom));
+                for (const mark of node.getChildren('HeaderMark')) {
+                    const after = state.doc.sliceString(mark.to, mark.to + 1);
+                    pushBlockMark(mark.from, after === ' ' ? mark.to + 1 : mark.to);
                 }
 
                 // Setext 标题下面那行 === / --- 在渲染态被折叠，这里保持同样的行级类
@@ -676,6 +540,7 @@ export function collectFocusDecorations(
                         if (marksRun) {
                             const widthCh = marksRun[0].length;
                             lastWidthCh = widthCh;
+                            if (numberedQuoteLines?.has(line.from)) continue;
                             decos.push(
                                 Decoration.line({
                                     class: 'cm-md-quote-open',

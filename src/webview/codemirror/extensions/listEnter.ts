@@ -1,5 +1,5 @@
 /**
- * 列表项 Enter 行为定制。
+ * 列表项的 Enter 和 Backspace 行为。
  *
  * ## 需求
  *
@@ -18,9 +18,10 @@
  */
 
 import { EditorSelection, Prec, type Extension } from '@codemirror/state';
-import { keymap, type EditorView } from '@codemirror/view';
+import { EditorView, keymap } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import { insertNewlineContinueMarkup } from '@codemirror/lang-markdown';
+import { listContinuationItem } from './livePreview/listPrefixes.js';
 import { isInCodeBlock } from './livePreview/ranges.js';
 
 /**
@@ -101,8 +102,59 @@ function emptyListEnter(view: EditorView): boolean {
     return true;
 }
 
+/** 列表行首一次删掉缩进和标记，续行行首一次并回上一行。 */
+export function listBackspace(view: EditorView): boolean {
+    const { state } = view;
+    const selection = state.selection.main;
+    if (state.readOnly || !state.facet(EditorView.editable) || view.composing ||
+        !selection.empty || state.selection.ranges.length !== 1) return false;
+
+    const line = state.doc.lineAt(selection.head);
+    const leading = /^[ \t]*/.exec(line.text)![0];
+    const afterIndent = line.text.slice(leading.length);
+    const start = line.from + leading.length;
+    const marker = /^-(?:[ \t]+|$)/.exec(afterIndent);
+    const prefixEnd = start + (marker?.[0].length ?? 0);
+    if (selection.head > prefixEnd) return false;
+
+    const tree = syntaxTree(state);
+    const node = tree.resolve(start, 1);
+    const continuation = listContinuationItem(node);
+    const ownerMark = continuation?.getChild('ListMark');
+    const followsDash = ownerMark && state.sliceDoc(ownerMark.from, ownerMark.to) === '-';
+    let from: number;
+    let to: number;
+    if (marker && selection.head > start && (node.name === 'ListMark' || followsDash)) {
+        // 把空格和横线作为一段清掉，下一次退格就从真实行首并行。
+        from = line.from;
+        to = prefixEnd;
+    } else if (!marker && (followsDash || !afterIndent) && line.number > 1) {
+        if (!afterIndent) {
+            // 两次 Enter 退出列表后可能留下整行缩进。只认紧挨着的列表行。
+            const previous = state.doc.line(line.number - 1);
+            const previousIndent = /^[ \t]*/.exec(previous.text)![0].length;
+            const previousNode = tree.resolve(previous.from + previousIndent, 1);
+            const item = previousNode.name === 'ListMark' ? previousNode.parent : listContinuationItem(previousNode);
+            const mark = item?.getChild('ListMark');
+            if (!mark || state.sliceDoc(mark.from, mark.to) !== '-') return false;
+        }
+        from = line.from - 1;
+        to = start;
+    } else {
+        return false;
+    }
+
+    view.dispatch({
+        changes: { from, to },
+        selection: EditorSelection.cursor(from),
+        scrollIntoView: true,
+        userEvent: 'delete.backward',
+    });
+    return true;
+}
+
 /**
- * Enter 键扩展：空列表项走对齐逻辑，其余走标准续标记命令。
+ * 列表键位优先处理 Enter 和 Backspace。
  *
  * 用 highest（不是 high）：@codemirror/lang-markdown 注入的默认 Enter 也是
  * Prec.high，同优先级下它先注册会先命中；业务定制必须压过语言默认行为。
@@ -119,5 +171,6 @@ export const listEnterExtension: Extension = Prec.highest(
                 );
             },
         },
+        { key: 'Backspace', run: listBackspace },
     ])
 );

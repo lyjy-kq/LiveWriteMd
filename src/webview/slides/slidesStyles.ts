@@ -133,7 +133,48 @@ const SLIDES_CSS = `
     color: var(--vscode-focusBorder, #007acc);
 }
 
-/* 放映态：铺满 webview（浏览器全屏被拒时的兜底），工具栏浮到底部 */
+/* 表格右键菜单（增删行列）：贴指针放的 body 级浮层。
+   菜单顶部固定有「切换模式」一级菜单；落在表格格子上时再多一组增删行列
+   （见 SlidesApp.onStageContextMenu）。z-index 要压过放映态的 1000。 */
+.slides-context-menu {
+    position: fixed;
+    z-index: 2000;
+    min-width: 160px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px;
+    border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
+    border-radius: 8px;
+    background: var(--vscode-menu-background, var(--vscode-editorWidget-background, #252526));
+    color: var(--vscode-menu-foreground, var(--vscode-foreground));
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.32);
+    font-family: var(--vscode-font-family, "Segoe UI", system-ui, sans-serif);
+    font-size: 12px;
+}
+.slides-context-menu button {
+    width: 100%;
+    padding: 6px 10px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+.slides-context-menu button:hover {
+    background: var(--vscode-menu-selectionBackground, rgba(128, 128, 128, 0.18));
+    color: var(--vscode-menu-selectionForeground, var(--vscode-foreground));
+}
+/* 「切换模式」与下面表格项之间的分隔线 */
+.slides-context-menu .slides-context-sep {
+    height: 1px;
+    margin: 4px 2px;
+    background: var(--vscode-menu-separatorBackground, rgba(128, 128, 128, 0.25));
+}
+
+/* 放映态：画布铺满视口，工具栏仅在鼠标移到画面底部时出现。 */
 #slides.slides-presenting {
     position: fixed;
     inset: 0;
@@ -153,7 +194,7 @@ const SLIDES_CSS = `
     opacity: 0;
     transition: opacity 0.16s ease;
 }
-#slides.slides-presenting:hover .slides-toolbar,
+#slides.slides-presenting .slides-toolbar:hover,
 #slides.slides-presenting .slides-toolbar:focus-within {
     opacity: 1;
 }

@@ -31,6 +31,7 @@ import { saveMindmapExport } from '../export/mindmapExport.js';
 import { resolveFileLinkTarget } from '../assets/fileLinkResolver.js';
 import { getSavedSearchHistory, saveSearchHistory } from '../searchHistoryStore.js';
 import { getThemeType } from './themeType.js';
+import { openSlidesPresentation } from './slidesPresentation.js';
 import type { LiveWriteMdEditorProvider } from './editorProvider.js';
 
 /**
@@ -40,26 +41,6 @@ const OUTLINE_PANEL_WIDTH_STORAGE_KEY = 'liveWriteMd.outlineWidth';
 /**
  * 澶х翰闈㈡澘瀹藉害鐨勯粯璁ゅ€笺€? * 褰撳瓨鍌ㄧ己澶辨垨鍊奸潪娉曟椂浣跨敤銆? */
 const DEFAULT_OUTLINE_PANEL_WIDTH = 280;
-
-/**
- * 幻灯片放映是否已经把 VS Code 窗口切到了全屏（F11）。
- *
- * webview 只汇报「想进 / 想退」，真实状态记在这里：状态没变就不发命令，
- * 避免 Webview 重复消息把全屏来回切换。
- */
-let slidesWindowFullscreen = false;
-
-/**
- * 按需切换 VS Code 窗口全屏。
- *
- * 这是 webview 拿不到物理全屏时的兜底：沙箱 iframe 的 requestFullscreen
- * 被拒后，由扩展宿主执行和 F11 同款的命令。
- */
-function setWindowFullscreen(on: boolean): void {
-    if (slidesWindowFullscreen === on) return;
-    slidesWindowFullscreen = on;
-    void vscode.commands.executeCommand('workbench.action.toggleFullScreen');
-}
 
 /**
  * 把 1-based 的文件链接范围转换为 VS Code 可用的 Range。
@@ -143,6 +124,11 @@ export async function handleWebviewMessage(
             Logger.debug(
                 `Sending INIT: contentLength=${initContent.length}, theme=${getThemeType()}`
             );
+            // 复制正文时首行要带“相对项目根目录”的路径：相对哪个工作区目录
+            // 由 VS Code 判断；文件不在任何工作区内时它会退回绝对路径。
+            const documentRelativePath = vscode.workspace
+                .asRelativePath(document.uri, false)
+                .replace(/\\/g, '/');
             // Compute webview-accessible URI for document directory (for image loading)
             const docDir = path.dirname(document.uri.fsPath);
             const docDirWebviewUri = webviewPanel.webview
@@ -162,6 +148,7 @@ export async function handleWebviewMessage(
                 content: initContent,
                 theme: getThemeType(),
                 documentUri: document.uri.toString(),
+                documentRelativePath,
                 documentBaseUri: docDirWebviewUri,
                 searchHistory,
                 settings: ConfigManager.getEditorSettings(),
@@ -281,12 +268,12 @@ export async function handleWebviewMessage(
             break;
         }
 
-        // 幻灯片放映：浏览器全屏被沙箱拒绝时，切 VS Code 窗口全屏
         case MESSAGE_TYPES.SLIDES_FULLSCREEN: {
-            const fullscreenMsg = message as SlidesFullscreenMessage;
-            setWindowFullscreen(Boolean(fullscreenMsg.on));
-            Logger.debug(
-                `Slides window fullscreen: ${fullscreenMsg.on ? 'on' : 'off'}`
+            await openSlidesPresentation(
+                provider.context.extensionUri,
+                document,
+                webviewPanel,
+                message as SlidesFullscreenMessage
             );
             break;
         }

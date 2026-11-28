@@ -10,6 +10,10 @@
  */
 
 import { MindMapApp } from './mindmap/mindmapApp.js';
+import {
+    SelectionToolbar,
+    type SelectionToolbarTarget,
+} from './editing/selectionToolbar.js';
 import { settingsState } from './settings/settingsState.js';
 import {
     setPerfSnapshotProvider,
@@ -103,6 +107,11 @@ let currentTheme: ThemeType = 'dark';
 let currentFileName = '';
 /** 当前全文：性能浮层要报「行 / KB」，面板没有 CM 只能自己留一份。 */
 let currentContent = '';
+/** 选中文字浮动工具栏（独立面板同样要有格式 + 拆分入口）。 */
+let selectionToolbar: SelectionToolbar | null = null;
+
+/** 面板里可以放心做行内格式的节点类型（与 mindmapApp 的 TEXT_NODE_KINDS 同口径）。 */
+const PANEL_INLINE_KINDS = new Set(['heading', 'list', 'para', 'quote']);
 
 // 独立面板也是「一个打开的文件」：把导图指标 + 文档大小交给全局性能浮层。
 setPerfSnapshotProvider(() => {
@@ -156,7 +165,44 @@ function ensureApp(): MindMapApp | null {
         },
     });
     app.setTheme(currentTheme);
+    ensureSelectionToolbar();
     return app;
+}
+
+/**
+ * 独立面板的选中文字工具栏。
+ *
+ * 旧节点菜单里的「拆分」已经移除，没有这条工具栏的话独立导图面板
+ * 会失去拆分入口（子节点 / 兄弟节点两个按钮都在这里）；
+ * 与主编辑器 webview 共用同一个组件的实现。
+ */
+function ensureSelectionToolbar(): void {
+    if (selectionToolbar) return;
+    selectionToolbar = new SelectionToolbar({
+        resolveTarget: (): SelectionToolbarTarget | null => {
+            const instance = app;
+            const session = instance?.editSession;
+            if (!instance || !session || session.display.destroyed) return null;
+            const inline = PANEL_INLINE_KINDS.has(session.kind);
+            return {
+                view: session.display.view,
+                mode: 'mindmap',
+                allowInline: inline,
+                allowBlockOps: false,
+                allowLinkEditing: false,
+                showSplit: true,
+                canSplit: () => inline && Boolean(instance.splitCapture),
+                onSplit: (placement) => {
+                    const capture = instance.splitCapture;
+                    if (capture) instance.splitSelection(capture, placement);
+                    selectionToolbar?.hide();
+                },
+            };
+        },
+        isEnabled: () => settingsState.getBoolean('selectionToolbar'),
+        // 面板没有主 webview 的剪贴板 relay，交给扩展宿主写系统剪贴板
+        onCopy: (text) => vscode.postMessage({ type: 'copyToClipboard', text }),
+    });
 }
 
 window.addEventListener('message', (event: MessageEvent) => {

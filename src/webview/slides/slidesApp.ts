@@ -31,10 +31,17 @@ import {
 import { setMeasureRootOverride } from '../codemirror/extensions/livePreview/measure/textMeasure.js';
 import { measureWhitespacePx } from '../codemirror/extensions/livePreview/measure/listIndent.js';
 import { tableRemeasureEffect } from '../codemirror/extensions/livePreview/state.js';
+import {
+    runTableCommand,
+    type TableCommand,
+} from '../codemirror/extensions/livePreview/table/tableCommands.js';
+import { tableCellAtEvent } from '../codemirror/extensions/livePreview/table/tablePointer.js';
+import { TABLE_MENU_ITEMS } from '../editing/editorContextMenu.js';
+import { createModeSwitchSubmenu } from '../editing/modeSwitchMenu.js';
 import { settingsState } from '../settings/settingsState.js';
 import { sendLog } from '../host/logForward.js';
 import { beginSpan, endSpan } from '../perf/perfProbe.js';
-import type { ThemeType } from '../../shared/types.js';
+import type { EditorMode, ThemeType } from '../../shared/types.js';
 import { ensureSlidesCss } from './slidesStyles.js';
 import {
     bodyFontSize,
@@ -146,17 +153,20 @@ export interface SlidesAppOptions {
     onPagesChange?: () => void;
     /** 当前页第一行（0-based）变化：上层同步大纲高亮。 */
     onActiveLineChange?: (line0: number | null) => void;
-    /**
-     * 请求扩展侧切换 VS Code 窗口全屏（F11）。
-     *
-     * VS Code 的 webview 是沙箱 iframe，没有 allowfullscreen，
-     * requestFullscreen 多半会被拒；那种情况下只能靠扩展宿主执行
-     * workbench.action.toggleFullScreen，放映才能铺满物理屏幕。
-     */
-    onWindowFullscreen?: (on: boolean) => void;
+    /** Webview 无权全屏时，将当前文档快照交给扩展宿主放映。 */
+    onOpenPresentation?: (content: string, startLine: number | null, fontSize: number) => void;
+    /** 独立放映窗口提供这个回调，页面进入只读放映态。 */
+    onExitPresentation?: () => void;
+    /** 独立窗口没有主编辑器，从快照读取正文基准字号。 */
+    presentationFontSize?: number;
     /** 撤销 / 重做（页面浏览态，编辑中由 mini-CM 自己的历史处理）。 */
     onUndo?: () => void;
     onRedo?: () => void;
+    /**
+     * 右键菜单「切换模式」：宿主转成 `editorAction: setMode`，与编辑器
+     * 标题栏的模式按钮走同一条链路；缺省则右键菜单里不出现这一项。
+     */
+    onSwitchMode?: (mode: EditorMode) => void;
 }
 
 const THEME_ORDER: SlidesThemeSetting[] = ['auto', 'paper', 'ink', 'indigo'];
@@ -367,8 +377,6 @@ export class SlidesApp {
     private presenting = false;
     /** requestFullscreen 被沙箱拒绝时改用 CSS 铺满的兜底放映。 */
     private fallbackPresenting = false;
-    /** 已经请求扩展侧切窗口全屏吗（扩展侧按这个状态避免重复 toggle）。 */
-    private windowFullscreenRequested = false;
 
     /**
      * 一次滚轮手势是否已经翻过页。
@@ -420,7 +428,23 @@ export class SlidesApp {
     private readonly fillQueue: PageRecord[] = [];
 
     private activeDisplay: NodeDisplay | null = null;
+    /**
+     * 正在编辑的块类型（heading / para / list / quote / code / table…）。
+     *
+     * 选中文字工具栏用它决定要不要提供行内格式：代码 / 表格 / 公式块里
+     * 插 `**` 只会破坏语法，只保留复制。
+     */
+    private activeDisplayKind: string | null = null;
     private measureOverrideOwner: NodeDisplay | null = null;
+
+    /**
+     * 舞台右键菜单浮层（挂在 body 上，打开时才创建；顶部是「切换模式」）。
+     *
+     * 幻灯片里的表格和正文一样需要「增删行列」：块编辑器显示态是只读的，
+     * 命令走 display.withEditable 临时放开，改完由 onDisplayChange 回写
+     * 全文（见 createBlockDisplay）。
+     */
+    private stageMenuEl: HTMLDivElement | null = null;
 
     /** 高度缓存：key = 块 id + 字号。源码改过 id 就变，自动失效。 */
     private readonly heightCache = new Map<string, number>();
@@ -513,6 +537,11 @@ export class SlidesApp {
     private readonly onWheelBound: (event: WheelEvent) => void;
     private readonly onFullscreenChangeBound: () => void;
     private readonly onDocumentPointerDownBound: (event: PointerEvent) => void;
+    /** 舞台上的右键：应用内菜单（表格格子上多一组增删行列）。 */
+    private readonly onStageContextMenuBound: (event: MouseEvent) => void;
+    /** 点菜单外 / 按 Esc 关闭舞台菜单。 */
+    private readonly onStageMenuDismissBound: (event: PointerEvent) => void;
+    private readonly onStageMenuKeyDownBound: (event: KeyboardEvent) => void;
 
     constructor(host: HTMLElement, options: SlidesAppOptions) {
         this.host = host;
@@ -600,6 +629,22 @@ export class SlidesApp {
         this.onFullscreenChangeBound = () => this.onFullscreenChange();
         this.onDocumentPointerDownBound = (event) =>
             this.onDocumentPointerDown(event);
+        this.onStageContextMenuBound = (event) =>
+            this.onStageContextMenu(event);
+        // 菜单关闭用捕获阶段：点菜单以外任何地方、按 Esc 都先收起菜单，
+        // 别让这次点击再落到块上把块带进编辑态。
+        this.onStageMenuDismissBound = (event) => {
+            if (!this.stageMenuEl) return;
+            const target = event.target as Element | null;
+            if (target?.closest?.('.slides-context-menu')) return;
+            this.closeStageMenu();
+        };
+        this.onStageMenuKeyDownBound = (event) => {
+            if (!this.stageMenuEl || event.key !== 'Escape') return;
+            event.preventDefault();
+            event.stopPropagation();
+            this.closeStageMenu();
+        };
         // 只用来看「用户是不是正忙着」：后台补测只在交互停下来之后做
         this.onInteractionBound = () => {
             this.lastInteraction = performance.now();
@@ -609,11 +654,26 @@ export class SlidesApp {
         this.stageWrap.addEventListener('wheel', this.onWheelBound, {
             passive: false,
         });
+        // 舞台右键：应用内菜单（顶部「切换模式」；表格格子上多一组增删行列）
+        this.stageWrap.addEventListener(
+            'contextmenu',
+            this.onStageContextMenuBound
+        );
         document.addEventListener('keydown', this.onKeyDownBound);
         document.addEventListener('fullscreenchange', this.onFullscreenChangeBound);
         document.addEventListener(
             'pointerdown',
             this.onDocumentPointerDownBound,
+            true
+        );
+        document.addEventListener(
+            'pointerdown',
+            this.onStageMenuDismissBound,
+            true
+        );
+        document.addEventListener(
+            'keydown',
+            this.onStageMenuKeyDownBound,
             true
         );
         for (const type of INTERACTION_EVENTS) {
@@ -766,6 +826,8 @@ export class SlidesApp {
             if (this.presenting) void this.exitPresenting();
             this.toggleThemeMenu(false);
             this.toggleFrameMenu(false);
+            // 舞台右键菜单是 body 上的浮层：离开模式时要一起收掉
+            this.closeStageMenu();
             // 手势锁是「本次会话」的状态，离开模式必须清掉，
             // 否则下次进来第一次滚轮会被当成续接手势而吞掉
             if (this.wheelUnlockTimer !== null) {
@@ -788,19 +850,21 @@ export class SlidesApp {
         }
 
         this.active = true;
+        if (this.options.onExitPresentation) this.applyPresenting(true);
         // 把「当前光标行」直接传给 rebuild：首屏只测这一页，
         // 否则会先量第一页再跳到光标页，白测一次。
+        const followOutline = startLine != null && !this.options.onExitPresentation;
         if (this.dirty || !this.deck) {
             this.dirty = false;
             this.beginReady();
             void this.rebuild(startLine ?? null).then(() => {
-                if (startLine != null) this.goToLine(startLine);
+                if (followOutline) this.goToLine(startLine);
             });
         } else {
             if (this.pages.length === 0) {
                 this.beginReady();
                 void this.rebuild(startLine ?? null).then(() => {
-                    if (startLine != null) this.goToLine(startLine);
+                    if (followOutline) this.goToLine(startLine);
                 });
             } else {
                 // 回到幻灯片：把大纲的页码标注重新挂上（离开时恢复成了行号）
@@ -1003,9 +1067,24 @@ export class SlidesApp {
         return true;
     }
 
+    /**
+     * 当前正在编辑的块视图（没有块处于编辑态时返回 null）。
+     *
+     * 选中文字浮动工具栏靠它把格式命令落到幻灯片块的 mini-CM 上。
+     */
+    getEditingView(): NodeDisplay['view'] | null {
+        const display = this.activeDisplay;
+        if (!display || !display.editing || display.destroyed) return null;
+        return display.view;
+    }
+
+    /** 正在编辑的块类型（heading / para / code / table…）。 */
+    getEditingKind(): string | null {
+        return this.activeDisplay ? this.activeDisplayKind : null;
+    }
+
     /** 内存 / 性能统计用（HUD 与「显示内存占用」共用一份口径）。 */
-    debugStats(): SlidesDebugStats {
-        if (this.measurePendingCache < 0) {
+    debugStats(): SlidesDebugStats {        if (this.measurePendingCache < 0) {
             let pending = 0;
             if (this.deck) {
                 for (const slide of this.deck.logical) {
@@ -1067,6 +1146,21 @@ export class SlidesApp {
             this.onDocumentPointerDownBound,
             true
         );
+        document.removeEventListener(
+            'pointerdown',
+            this.onStageMenuDismissBound,
+            true
+        );
+        document.removeEventListener(
+            'keydown',
+            this.onStageMenuKeyDownBound,
+            true
+        );
+        this.stageWrap.removeEventListener(
+            'contextmenu',
+            this.onStageContextMenuBound
+        );
+        this.closeStageMenu();
         for (const type of INTERACTION_EVENTS) {
             document.removeEventListener(type, this.onInteractionBound);
         }
@@ -1151,6 +1245,7 @@ export class SlidesApp {
      * 字体设置与 Ctrl+滚轮缩放；取不到时退回 14px。
      */
     private readLiveBodyFontPx(): number {
+        if (this.options.presentationFontSize) return this.options.presentationFontSize;
         const content = document.querySelector<HTMLElement>(
             '#editor .cm-content'
         );
@@ -2017,6 +2112,8 @@ export class SlidesApp {
 
         const display = createNodeDisplay({
             doc: block.source,
+            headingNumber: block.headingNumber ?? null,
+            listNumbers: block.listNumbers,
             sentinel: true,
             theme: this.effectiveTheme === 'ink' ? 'dark' : 'light',
             codeLanguages: this.options.codeLanguages,
@@ -2065,6 +2162,204 @@ export class SlidesApp {
         });
     }
 
+    // =================================================================
+    // 舞台右键菜单（切换模式 + 表格增删行列）
+    // =================================================================
+
+    /**
+     * 舞台上的右键菜单。
+     *
+     * 顶部固定一项「切换模式」（悬停展开完整模式列表，与编辑器标题栏
+     * 同一条切换链路）；落在表格格子上时再多出一组「增删行列」——
+     * 幻灯片块编辑器显示态是只读的，但表格和正文一样需要改结构，
+     * 命中规则与导图 / 正文共用 tableCellAtEvent。
+     *
+     * @param event - contextmenu 事件
+     */
+    private onStageContextMenu(event: MouseEvent): void {
+        if (!this.active || this.rebuilding) return;
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target) return;
+
+        // 落点是不是可编辑表格的格子（是的话顺便把整格框成选区）
+        const display = this.resolveTableMenuDisplay(target, event);
+        // 舞台上的右键统一用应用内菜单：要挂「切换模式」，就不能再放行原生菜单
+        if (!display && !this.options.onSwitchMode) return;
+
+        event.preventDefault();
+        event.stopPropagation();
+        this.openStageMenu(event.clientX, event.clientY, display);
+    }
+
+    /**
+     * 右键落点若在可编辑表格的格子上，返回该块的显示实例并框选整格。
+     *
+     * 超高表格按行拆出的合成片段 / 与快速卡片相交的块是只读的：
+     * 命令按整段源码回写会把原文结构打散（与 attachEdit 同一条限制）。
+     *
+     * @param target - 右键事件目标
+     * @param event - contextmenu 事件（用来定位格子）
+     * @returns 命令作用在哪个块显示实例上；不是表格格子时返回 null
+     */
+    private resolveTableMenuDisplay(
+        target: Element,
+        event: MouseEvent
+    ): NodeDisplay | null {
+        const wrap = target.closest<HTMLElement>('.slide-block');
+        if (!wrap || !wrap.classList.contains('kind-table')) return null;
+        if (!this.stageWrap.contains(wrap)) return null;
+        if (wrap.classList.contains('slide-block-static')) return null;
+        const display = this.displayForWrap(wrap);
+        if (!display || display.destroyed) return null;
+        const cell = tableCellAtEvent(display.view, event);
+        if (!cell) return null;
+
+        // 整格选区：右键落在已有选区里就保留（与正文 / 导图同一个约定），
+        // 否则把点中的这一格变成选区，命令就作用在它身上。
+        const selection = display.view.state.selection.main;
+        const insideSelection =
+            !selection.empty &&
+            selection.from <= cell.to &&
+            cell.from <= selection.to;
+        if (!insideSelection) {
+            display.view.dispatch({
+                selection: { anchor: cell.from, head: cell.to },
+            });
+        }
+        return display;
+    }
+
+    /**
+     * 从块容器找到它的显示实例。
+     *
+     * 页面缓存里的每个块都记着 wrap + display；按 wrap 全等匹配即可
+     * （右键只会落在当前页的直接块上）。
+     *
+     * @param wrap - `.slide-block` 容器
+     * @returns 块编辑器的显示实例；找不到时返回 null
+     */
+    private displayForWrap(wrap: HTMLElement): NodeDisplay | null {
+        for (const record of this.pageEls.values()) {
+            for (const entry of record.entries) {
+                if (entry.wrap === wrap) return entry.display;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 打开舞台右键菜单。
+     *
+     * 每次打开临时建 DOM（菜单项少，不值得常驻）；贴右下角放不下时
+     * 向左 / 向上翻，和导图 / 正文的菜单行为一致。
+     *
+     * @param clientX - 右键位置
+     * @param clientY - 右键位置
+     * @param display - 表格命令作用在哪个块显示实例上；非表格右键为 null
+     */
+    private openStageMenu(
+        clientX: number,
+        clientY: number,
+        display: NodeDisplay | null
+    ): void {
+        this.closeStageMenu();
+        const menu = document.createElement('div');
+        menu.className = 'slides-context-menu';
+        menu.setAttribute('role', 'menu');
+
+        // 顶部：切换模式（一级菜单，悬停展开）。幻灯片菜单只会在幻灯片模式出现，
+        // 当前项固定打勾在「幻灯片」
+        if (this.options.onSwitchMode) {
+            const modeMenu = createModeSwitchSubmenu({
+                getCurrentMode: () => 'slides',
+                onSelect: (mode) => {
+                    this.closeStageMenu();
+                    if (mode === 'slides') return;
+                    this.options.onSwitchMode?.(mode);
+                },
+            });
+            menu.appendChild(modeMenu.root);
+            if (display) {
+                const sep = document.createElement('div');
+                sep.className = 'slides-context-sep';
+                menu.appendChild(sep);
+            }
+        }
+
+        if (display) {
+            for (const item of TABLE_MENU_ITEMS) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.setAttribute('role', 'menuitem');
+                button.textContent = item.label;
+                button.addEventListener('click', (clickEvent) => {
+                    clickEvent.stopPropagation();
+                    // 先收菜单再改文档：命令会让块重建，旧菜单留在 DOM 上会挡视线
+                    this.closeStageMenu();
+                    this.runTableMenuCommand(display, item.action);
+                });
+                menu.appendChild(button);
+            }
+        }
+
+        // 菜单是 body 上的浮层：按下时不冒泡，别让幻灯片 / 卡片的
+        // 全局 pointerdown 把它当成「点了别处」立刻收掉。
+        menu.addEventListener('pointerdown', (downEvent) => {
+            downEvent.stopPropagation();
+        });
+        document.body.appendChild(menu);
+        this.stageMenuEl = menu;
+
+        const rect = menu.getBoundingClientRect();
+        let x = clientX;
+        let y = clientY;
+        if (x + rect.width > window.innerWidth - 4) {
+            x = window.innerWidth - rect.width - 4;
+        }
+        if (y + rect.height > window.innerHeight - 4) {
+            y = window.innerHeight - rect.height - 4;
+        }
+        menu.style.left = `${Math.max(4, x)}px`;
+        menu.style.top = `${Math.max(4, y)}px`;
+    }
+
+    /** 收起舞台右键菜单（没打开时是空操作）。 */
+    private closeStageMenu(): void {
+        this.stageMenuEl?.remove();
+        this.stageMenuEl = null;
+    }
+
+    /**
+     * 执行一项表格命令。
+     *
+     * 显示态 mini-CM 是只读的，用 withEditable 临时放开；命令改完文档后
+     * mini-CM 的 updateListener 会走 onDisplayChange → commitBlock，
+     * 把新源码写回全文（与表格边缘「+」同一条链路）。
+     *
+     * @param display - 表格块的显示实例
+     * @param command - 增删行列命令
+     */
+    private runTableMenuCommand(
+        display: NodeDisplay,
+        command: TableCommand
+    ): void {
+        if (display.destroyed) return;
+        const view = display.view;
+        try {
+            display.withEditable(() =>
+                // 作用对象是当前选区：框选了一片格子就整片动，只点一格就动那一格
+                runTableCommand(view, command, view.state.selection.main.from)
+            );
+        } catch (error) {
+            sendLog(
+                'WARN',
+                `幻灯片表格命令失败: ${
+                    error instanceof Error ? error.message : String(error)
+                }`
+            );
+        }
+    }
+
     private clearMeasureOverride(): void {
         this.measureOverrideOwner = null;
         setMeasureRootOverride(null);
@@ -2092,6 +2387,9 @@ export class SlidesApp {
 
     /** 销毁所有已渲染页面（离开模式 / 重建文档 / 换主题时用）。 */
     private destroyRendered(): void {
+        // 菜单指向的显示实例马上要被销毁：先收掉，别让按钮点在一个
+        // 已经 destroy 的 EditorView 上
+        this.closeStageMenu();
         this.cancelFill();
         for (const entry of this.pageEls.values()) {
             // 还没填的块只有规格没有实例，直接丢弃
@@ -3150,7 +3448,7 @@ export class SlidesApp {
         // 合成片段（超高块按行拆出来的）：段落/引用/列表/表格只读，
         // 提交半块会把原文结构打散；代码块例外 —— 片段带的是原样代码行 +
         // 合成围栏，提交时只替换对应的源码行区间，可以安全编辑。
-        if (block.synthetic && block.kind !== 'code') {
+        if (this.options.onExitPresentation || (block.synthetic && block.kind !== 'code')) {
             wrap.classList.add('slide-block-static');
             return;
         }
@@ -3206,6 +3504,7 @@ export class SlidesApp {
                 : null;
             const codeBodyStart = isCodeLike ? block.source.indexOf('\n') : -1;
             this.activeDisplay = display;
+            this.activeDisplayKind = this.editableKind(block);
             display.enterEdit({
                 kind: this.editableKind(block),
                 onCommit: (text) => {
@@ -3630,6 +3929,8 @@ export class SlidesApp {
     }
 
     private onToolbarClick(event: MouseEvent): void {
+        // 工具栏上的任何操作都可能翻页 / 重排：先收起舞台菜单
+        this.closeStageMenu();
         const target = event.target as HTMLElement;
         // 主题下拉的选项没有 data-action，先按 data-theme 处理。
         // 必须限定在浮层里：webview 的 body/root 上也挂着 data-theme
@@ -3772,50 +4073,46 @@ export class SlidesApp {
         }
     }
 
-    /**
-     * 全屏放映（物理屏幕）。
-     *
-     * 浏览器全屏的 API 是真正的物理全屏；VS Code 的 webview 是沙箱
-     * iframe，没有 allowfullscreen 时会被拒。被拒就请扩展宿主执行
-     * workbench.action.toggleFullScreen（等于按 F11），窗口铺满物理屏幕，
-     * 同时画布自己也铺满 webview。
-     */
+    /** 浏览器内用原生全屏，VS Code Webview 则交给独立放映窗口。 */
     private async toggleFullscreen(): Promise<void> {
         if (this.presenting) {
             await this.exitPresenting();
             return;
         }
+        const pendingEdit = this.flushEdit();
         const element = this.host as HTMLElement & {
             webkitRequestFullscreen?: () => Promise<void>;
         };
         const request =
             element.requestFullscreen?.bind(element) ??
             element.webkitRequestFullscreen?.bind(element);
-        if (request) {
+        if (request && document.fullscreenEnabled !== false) {
             try {
                 await request();
                 // 真正进了浏览器全屏：状态交给 fullscreenchange 统一处理
                 return;
             } catch {
-                /* 被沙箱策略拒绝（或没有用户手势），走窗口全屏兜底 */
+                /* 权限策略禁止原生全屏时，改用独立窗口。 */
             }
+        }
+        await pendingEdit;
+        if (!this.active) return;
+        if (this.options.onOpenPresentation) {
+            const page = this.pages[this.pageIndex];
+            // 续页沿用上一页标题，用正文块的起始行可以直接定位到续页。
+            const startLine = page?.blocks[0]?.fromLine ?? page?.titleBlock?.fromLine ?? null;
+            this.options.onOpenPresentation(this.fullText, startLine, this.readLiveBodyFontPx());
+            return;
         }
         this.fallbackPresenting = true;
         this.applyPresenting(true);
-        this.requestWindowFullscreen(true);
-    }
-
-    /** 让扩展宿主切 VS Code 窗口全屏（F11 同款，铺满物理屏幕）。 */
-    private requestWindowFullscreen(on: boolean): void {
-        if (this.windowFullscreenRequested === on) return;
-        this.windowFullscreenRequested = on;
-        this.options.onWindowFullscreen?.(on);
     }
 
     private async exitPresenting(): Promise<void> {
-        // 窗口全屏是放映请求的，退出时无论走的哪条路径都要还回去；
-        // 扩展侧自己记状态，重复发不会真的多 toggle 一次
-        this.requestWindowFullscreen(false);
+        if (this.options.onExitPresentation) {
+            this.options.onExitPresentation();
+            return;
+        }
         if (this.fallbackPresenting) {
             this.fallbackPresenting = false;
             this.applyPresenting(false);
@@ -3833,13 +4130,12 @@ export class SlidesApp {
     }
 
     private onFullscreenChange(): void {
-        if (document.fullscreenElement) {
+        if (this.options.onExitPresentation) return;
+        if (document.fullscreenElement === this.host) {
             this.fallbackPresenting = false;
             this.applyPresenting(true);
         } else if (!this.fallbackPresenting) {
             this.applyPresenting(false);
-            // 用户可能用浏览器自己的方式退出全屏，窗口全屏也一并收掉
-            this.requestWindowFullscreen(false);
         }
     }
 
@@ -3882,6 +4178,8 @@ export class SlidesApp {
 
         // 吃掉滚动，避免外层 webview / 页面跟着动
         event.preventDefault();
+        // 翻页后旧页面可能被换成缓存页 / 重建：菜单立刻收起
+        this.closeStageMenu();
 
         if (this.wheelFlipLocked) {
             // 同一次手势的后续事件：只续期，不再翻页
@@ -3916,6 +4214,13 @@ export class SlidesApp {
 
     private onKeyDown(event: KeyboardEvent): void {
         if (!this.active) return;
+        // 键盘操作（翻页 / 放映 / 撤销）期间旧菜单立刻失效。
+        // 菜单按钮自己收到的 Enter / Space 不算：那是要激活按钮，别把
+        // 按钮在 click 之前从 DOM 里摘掉。
+        const keyTarget = event.target as Element | null;
+        if (!keyTarget?.closest?.('.slides-context-menu')) {
+            this.closeStageMenu();
+        }
 
         // Esc 的第一优先级是收下拉菜单，其次是退出放映
         if (
@@ -3942,11 +4247,10 @@ export class SlidesApp {
             return;
         }
 
-        // F5：放映 / 退出放映（PowerPoint 同款，Esc 仍可退出）。
-        // 编辑中先提交当前块，避免带着未落盘的编辑进入放映。
+        // F5 和工具栏共用放映入口，放映前提交正在编辑的块。
         if (event.key === 'F5') {
             event.preventDefault();
-            void this.flushEdit().then(() => this.toggleFullscreen());
+            void this.toggleFullscreen();
             return;
         }
 

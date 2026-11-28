@@ -46,11 +46,11 @@ import type { SyntaxNode } from '@lezer/common';
  */
 interface InlineFormatDef {
     /** Lezer 语法树上包裹内容的节点名。 */
-    nodeName: 'StrongEmphasis' | 'Emphasis' | 'InlineCode';
+    nodeName: 'StrongEmphasis' | 'Emphasis' | 'InlineCode' | 'Strikethrough';
     /** 首尾标记在语法树上的子节点名。 */
-    markName: 'EmphasisMark' | 'CodeMark';
+    markName: 'EmphasisMark' | 'CodeMark' | 'StrikethroughMark';
     /** 添加格式时使用的标记字符串。 */
-    addMarker: '**' | '*' | '`';
+    addMarker: '**' | '*' | '`' | '~~';
     /** 纯文本兜底时，按长度从大到小尝试的标记写法。 */
     rawMarkers: readonly string[];
 }
@@ -77,6 +77,14 @@ const CODE_DEF: InlineFormatDef = {
     markName: 'CodeMark',
     addMarker: '`',
     rawMarkers: ['``', '`'],
+};
+
+/** 删除线定义（GFM）。 */
+const STRIKE_DEF: InlineFormatDef = {
+    nodeName: 'Strikethrough',
+    markName: 'StrikethroughMark',
+    addMarker: '~~',
+    rawMarkers: ['~~'],
 };
 
 /**
@@ -561,6 +569,16 @@ export function toggleItalic(view: EditorView): boolean {
 /** 切换行内代码（Ctrl/Cmd+G）。 */
 export function toggleInlineCode(view: EditorView): boolean {
     return toggleInlineFormat(view, CODE_DEF);
+}
+
+/**
+ * 切换删除线（`~~text~~`）。
+ *
+ * 目前没有默认快捷键，供选中文字浮动工具栏调用；导图节点 mini-CM
+ * 与正文共用同一套语法树判断。
+ */
+export function toggleStrikethrough(view: EditorView): boolean {
+    return toggleInlineFormat(view, STRIKE_DEF);
 }
 
 /**

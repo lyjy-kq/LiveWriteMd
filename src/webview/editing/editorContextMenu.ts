@@ -6,6 +6,10 @@
  */
 
 import type { TableCommand } from '../codemirror/extensions/livePreview/table/tableCommands.js';
+import {
+    createModeSwitchSubmenu,
+    type ModeSwitchSubmenu,
+} from './modeSwitchMenu.js';
 
 // 编辑器模式联合类型集中定义在 shared/types，webview 与扩展共用一份。
 import type { EditorMode as SharedEditorMode } from '../../shared/types.js';
@@ -18,11 +22,12 @@ export type EditorMode = SharedEditorMode;
 /**
  * 菜单里所有可能的动作名（各种命令 + 表格增删行列）。
  *
- * 模式切换和大纲开关已从右键菜单移除，统一收编到 VSCode 编辑器标题栏，
- * 这里的菜单只保留正文编辑相关的动作。
+ * 模式切换现在作为菜单顶部的「切换模式」一级菜单（悬停展开），
+ * 点击后走宿主注入的 onSwitchMode，与编辑器标题栏的模式按钮同一条链路。
  */
 type MenuAction =
     | 'insert-image'
+    | 'format-markdown-layout'
     | 'export-as-html'
     | 'export-as-pdf'
     | 'download-remote-images'
@@ -44,12 +49,24 @@ function isTableCommand(action: MenuAction): action is TableCommand {
 export interface EditorContextMenuActions {
     /** 触发插入图片操作。 */
     onInsertImage: () => void;
+    /** 有选区时整理选中的行，否则整理整篇 Markdown。 */
+    onFormatLayout?: () => void;
+    canFormatLayout?: () => boolean;
     /** 触发导出 HTML 操作。 */
     onExportAsHtml: () => void;
     /** 触发导出 PDF 操作。 */
     onExportAsPdf: () => void;
     /** 触发下载正文网络图片到本地操作。 */
     onDownloadRemoteImages: () => void;
+    /**
+     * 切换编辑器模式。
+     *
+     * 宿主在这里发 `editorAction: setMode` —— 和编辑器标题栏的模式按钮
+     * 走同一个入口（扩展侧 provider.setEditorMode），模式状态不会两边各存一份。
+     */
+    onSwitchMode?: (mode: EditorMode) => void;
+    /** 当前模式（「切换模式」列表里给对应项打勾）。 */
+    getCurrentMode?: () => EditorMode | null;
     /**
      * 右键位置是不是落在表格单元格里。
      *
@@ -91,6 +108,12 @@ export class EditorContextMenu {
     /** 表格那一组菜单项（单元格上右键才显示）。 */
     private readonly tableGroup: HTMLDivElement;
 
+    /** 「切换模式」一级菜单（悬停展开五种模式）；未提供回调时不建。 */
+    private modeMenu: ModeSwitchSubmenu | null = null;
+
+    /** 「切换模式」后面的分隔线（表格组插在它后面）。 */
+    private modeSeparatorEl: HTMLDivElement | null = null;
+
     /** 菜单项对应的按钮集合。 */
     private readonly buttons = new Map<MenuAction, HTMLButtonElement>();
 
@@ -107,8 +130,12 @@ export class EditorContextMenu {
         this.installStyles();
         this.menuEl = this.createMenuElement();
         this.tableGroup = this.createTableGroup();
-        // 表格那组排在最前面：在格子上右键，用户要的就是这几项
-        this.menuEl.insertBefore(this.tableGroup, this.menuEl.firstChild);
+        // 表格那组排在「切换模式」之后、正文动作之前：
+        // 在格子上右键时，用户要的增删行列仍然是紧挨着的第一组动作
+        this.menuEl.insertBefore(
+            this.tableGroup,
+            this.modeSeparatorEl ? this.modeSeparatorEl.nextSibling : this.menuEl.firstChild
+        );
         this.installGlobalDismissHandlers();
     }
 
@@ -151,7 +178,26 @@ export class EditorContextMenu {
         menu.setAttribute('role', 'menu');
         menu.setAttribute('aria-hidden', 'true');
 
-        // 菜单只保留正文编辑相关动作；模式切换与大纲开关在编辑器标题栏。
+        // 顶部「切换模式」一级菜单：悬停展开完整模式列表（实时/阅读/源码/导图/幻灯片）。
+        // 宿主没给 onSwitchMode 时不建，菜单保持原来的样子。
+        if (this.actions.onSwitchMode) {
+            this.modeMenu = createModeSwitchSubmenu({
+                getCurrentMode: () => this.actions.getCurrentMode?.() ?? null,
+                onSelect: (mode) => {
+                    // 先收菜单再切：同一模式重复点击只是一次「取消」
+                    this.hide();
+                    if (mode === this.actions.getCurrentMode?.()) return;
+                    this.actions.onSwitchMode?.(mode);
+                },
+            });
+            const modeSeparator = document.createElement('div');
+            modeSeparator.className = 'livewritemd-editor-context-menu-separator';
+            this.modeSeparatorEl = modeSeparator;
+            menu.appendChild(this.modeMenu.root);
+            menu.appendChild(modeSeparator);
+        }
+
+        // 正文编辑相关的动作
         const insertButton = this.createMenuButton('insert-image', '插入图片');
         const downloadButton = this.createMenuButton(
             'download-remote-images',
@@ -164,6 +210,11 @@ export class EditorContextMenu {
         separator.className = 'livewritemd-editor-context-menu-separator';
 
         menu.appendChild(insertButton);
+        if (this.actions.onFormatLayout) {
+            const formatButton = this.createMenuButton('format-markdown-layout', '整理 Markdown 排版');
+            menu.appendChild(formatButton);
+            this.buttons.set('format-markdown-layout', formatButton);
+        }
         menu.appendChild(downloadButton);
         menu.appendChild(separator);
         menu.appendChild(exportButton);
@@ -326,6 +377,8 @@ export class EditorContextMenu {
 
         event.preventDefault();
         event.stopPropagation();
+        const formatButton = this.buttons.get('format-markdown-layout');
+        if (formatButton) formatButton.disabled = !(this.actions.canFormatLayout?.() ?? true);
         // 落在表格格子上：多出一组增删行列（回调顺便把光标放进那一格 / 保留框选）
         const inTable = this.actions.resolveTableContext?.(event) ?? false;
         this.tableGroup.style.display = inTable ? '' : 'none';
@@ -400,6 +453,10 @@ export class EditorContextMenu {
             this.actions.onInsertImage();
             return;
         }
+        if (action === 'format-markdown-layout') {
+            this.actions.onFormatLayout?.();
+            return;
+        }
 
         if (action === 'download-remote-images') {
             this.actions.onDownloadRemoteImages();
@@ -427,6 +484,8 @@ export class EditorContextMenu {
     private openAt(clientX: number, clientY: number): void {
         this.isOpen = true;
 
+        // 每次打开都从「只有一级行」的状态开始，别带上上一轮的二级浮层
+        this.modeMenu?.close();
         this.menuEl.style.display = 'block';
         this.menuEl.style.visibility = 'hidden';
         this.menuEl.style.left = `${Math.max(8, clientX)}px`;
@@ -447,6 +506,9 @@ export class EditorContextMenu {
      * @returns void
      */
     private readonly hide = (): void => {
+        // 菜单本体可能还在（DOM 常驻），二级浮层必须跟着收，
+        // 否则下次右键一打开就看见模式列表
+        this.modeMenu?.close();
         if (!this.isOpen) {
             return;
         }

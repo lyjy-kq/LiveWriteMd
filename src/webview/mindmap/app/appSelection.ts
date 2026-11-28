@@ -63,15 +63,15 @@ export function handleNodeClick(app: MindMapApp, node: MapNode, event: MouseEven
 /**
  * Ctrl / Cmd 多选手势开始（画布上按下鼠标那一刻）。
  *
- * 一次新的多选手势应该从空集合开始：把上一次多选留下的选择框和节点选中态
- * 一起清掉，用户才分得清哪些是这一轮刚选的。
+ * 无论这次是框选还是 Ctrl 点选，都要消费掉「单独按 Ctrl 清空」的待办
+ * （这次 Ctrl 已经用在鼠标手势上了，松手时不能再清一遍刚选好的东西）。
  *
- * 同时消费掉「单独按 Ctrl 清空」的待办标记 —— 这次 Ctrl 已经用在鼠标
- * 手势上了，松手时不能再清一遍刚选好的东西。
+ * 只有**从空白处**开始的框选才清空旧集合：Ctrl 点节点是加选 / 减选，
+ * 清空的话多选永远只能剩最后一个节点（此前就是这样，顺手修掉）。
  */
-export function beginMultiGesture(app: MindMapApp) : void {
+export function beginMultiGesture(app: MindMapApp, clearPrevious: boolean) : void {
     app.ctrlClearArmed = false;
-    if (app.multiSelected.size > 0) {
+    if (clearPrevious && app.multiSelected.size > 0) {
         app.clearSelection();
     }
 }
@@ -96,6 +96,40 @@ export function toggleMultiSelection(app: MindMapApp, uid: string) : void {
     } else {
         app.clearSelection();
     }
+}
+
+
+/**
+ * Ctrl+A 全选：把整棵树（**含根节点 / 文件名**）放进多选集合。
+ *
+ * 根节点一起选中有两个直接后果：
+ * - 复制（Ctrl+C）时 extractSubtreeText 会把根文本以 `# 文件名` 的形式
+ *   补在结果最前面，所以全选复制能把文件名一起带出去；
+ * - 删除时 deleteNodes / deleteMultiSelected 本来就会忽略 root，
+ *   不会出现「全选后被删空」。
+ *
+ * 不展开收起节点：全选只是逻辑集合，可见性不变；复制时靠
+ * extractSubtreeText 的祖先区间去重，收起的子树同样完整输出。
+ */
+export function selectAllNodes(app: MindMapApp) : void {
+    if (!app.currentTree) return;
+    // 上一轮的「待确认删除」不该跨到新的一次全选上
+    app.clearPendingDelete();
+    const uids: string[] = [];
+    const walk = (node: MindMapTreeNode): void => {
+        uids.push(node.data.uid);
+        node.children.forEach(walk);
+    };
+    walk(app.currentTree);
+    app.multiSelected = new Set(uids);
+    app.canvas.setMultiSelected(app.multiSelected);
+    // 全选不是「指向某个节点」的单选：收起单节点工具条，
+    // 屏幕上只留多选操作条（位置由 positionMultiBar 按最下面的节点算）
+    app.selectedUid = null;
+    app.canvas.setSelected(null);
+    app.selectOnlyUid = null;
+    if (app.toolbarEl) app.toolbarEl.style.display = 'none';
+    app.updateMultiBar();
 }
 
 

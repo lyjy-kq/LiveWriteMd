@@ -14,16 +14,17 @@ import { findNodeByUid as findTreeNodeByUid } from '../edit/shared.js';
 
 /**
  * 剪贴板操作的对象集合：多选优先（按加入顺序），否则单选节点。
- * root 不可复制（整篇文档没有可提取的区间）。
+ *
+ * 根节点（文件名）也保留在集合里：Ctrl+A 全选后复制要把文件名带上。
+ * 它的源文本不在 Markdown 正文里（没有行区间），由 extractSubtreeText
+ * 单独转成 `# 文件名` 放在结果开头；删除路径本来就会忽略 root。
  */
 export function clipboardTargetUids(app: MindMapApp) : string[] {
-    const uids =
-        app.multiSelected.size > 0
-            ? [...app.multiSelected]
-            : app.selectedUid
-              ? [app.selectedUid]
-              : [];
-    return uids.filter((uid) => uid !== '0');
+    return app.multiSelected.size > 0
+        ? [...app.multiSelected]
+        : app.selectedUid
+          ? [app.selectedUid]
+          : [];
 }
 
 

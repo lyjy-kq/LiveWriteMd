@@ -8,6 +8,10 @@
 
 import { tone } from './stylesHelpers.js';
 
+export const INLINE_CODE_FONT_FALLBACK = '"SF Mono", Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
+export const INLINE_CODE_PADDING_PX = 6;
+export const INLINE_CODE_FONT_EM = 0.95;
+
 export const TEXT_STYLES = {
         // =================================================================
         // Override default syntax highlighting (remove dated styles)
@@ -28,19 +32,14 @@ export const TEXT_STYLES = {
             color: 'inherit',
         },
 
-        // 浅色主题下正文直接用纯黑（#000）。
-        // 标题 / 加粗 / 斜体的颜色都是「色相 + 正文色」混出来的，
-        // 正文本身偏灰的话整体观感都会发虚；这里只动浅色主题，
-        // 深色主题的正文保持 VS Code 给的浅灰不变。
-        // 不再和 editor-foreground 做 color-mix：用户要的就是最深的黑，
-        // 混比再往上加也只是逼近 #000，不如直接写死。
+        // 浅色正文默认纯黑，可通过设置覆盖；与 lightTheme 读取同一变量。
         // 选择器只能写「&light .cm-content」：`&light` 生成的是「祖先带主题
         // class」的形式（.ͼ2 .xxx），而主题 class 挂在 .cm-editor 自身，所以
         // `&light .cm-editor` 永远匹配不到；.cm-content 是它的后代才行。
         // 重复一次类名把优先级抬到 (0,3,0)：theme.ts 里那条 `.cm-content
         // { color: inherit }` 也是 (0,2,0)，同一优先级下靠顺序决胜负，赢不了。
         '&light .cm-content.cm-content': {
-            color: '#000',
+            color: 'var(--livewritemd-body-color-light, #000000)',
         },
 
         // =================================================================
@@ -48,6 +47,54 @@ export const TEXT_STYLES = {
         // =================================================================
         '.cm-md-heading': {
             lineHeight: '1.6',
+        },
+        '.cm-md-number-prefix': {
+            display: 'inline-grid',
+            gridTemplateColumns: 'max-content',
+            gridTemplateRows: 'auto 0',
+            whiteSpace: 'pre',
+            verticalAlign: 'baseline',
+            textIndent: '0',
+            WebkitTextFillColor: 'transparent',
+        },
+        '.cm-md-number-prefix::after': {
+            // 编号在两态都参与测宽，放在零高行底部，显示时叠在源码上。
+            gridRow: '2',
+            gridColumn: '1',
+            alignSelf: 'end',
+            WebkitTextFillColor: 'currentColor',
+        },
+        '.cm-md-heading-prefix::after': {
+            content: 'attr(data-heading-number)',
+        },
+        '.cm-md-list-prefix': {
+            gridTemplateColumns: '100%',
+            textAlign: 'right',
+        },
+        '.cm-md-list-prefix::after': {
+            content: 'attr(data-list-number)',
+            color: 'var(--livewritemd-bullet-color, #aab1bf)',
+        },
+        '&light .cm-md-list-prefix::after': {
+            color: 'var(--livewritemd-bullet-color, #191919)',
+        },
+        '.cm-md-number-prefix.is-source': {
+            color: '#7d8590',
+            WebkitTextFillColor: 'currentColor',
+        },
+        '.cm-md-number-prefix.is-source::after': {
+            visibility: 'hidden',
+        },
+        '.cm-md-list-quote-prefix': {
+            display: 'inline-block',
+            width: '0',
+            textIndent: '0',
+            textAlign: 'right',
+            whiteSpace: 'pre',
+            WebkitTextFillColor: 'transparent',
+        },
+        '.cm-md-list-quote-prefix.is-source': {
+            WebkitTextFillColor: 'currentColor',
         },
         // 字重走变量：默认 inherit（与正文同字重，只靠字号/颜色区分层级）。
         // 设置里的「标题加粗」打开后，settingsState 会写入
@@ -226,8 +273,8 @@ export const TEXT_STYLES = {
         // 于是「渲染态比文本态高一点」，切来切去整行下面就会跳。
         '.cm-md-code': {
             fontFamily:
-                'var(--vscode-editor-font-family, "SF Mono", Monaco, Consolas, "Liberation Mono", "Courier New", monospace)',
-            fontSize: 'var(--livewritemd-inline-code-scale, 0.95em)',
+                `var(--vscode-editor-font-family, ${INLINE_CODE_FONT_FALLBACK})`,
+            fontSize: `var(--livewritemd-inline-code-scale, ${INLINE_CODE_FONT_EM}em)`,
             lineHeight: '1',
             fontWeight: 'var(--livewritemd-font-weight, 400)',
             // 底色 / 文字色优先跟随 VS Code 主题的 textPreformat 配色：
@@ -241,7 +288,7 @@ export const TEXT_STYLES = {
             // - 形状（padding / 圆角 / 行高）保持不变。
             backgroundColor:
                 'var(--livewritemd-inline-code-background, var(--vscode-textPreformat-background, rgba(127, 127, 127, 0.16)))',
-            padding: '2px 6px',
+            padding: `2px ${INLINE_CODE_PADDING_PX}px`,
             borderRadius: '4px',
             color: 'var(--livewritemd-inline-code-color, var(--vscode-textPreformat-foreground, inherit))',
         },
@@ -355,8 +402,7 @@ export const TEXT_STYLES = {
         // =================================================================
         // Code blocks (fenced)
         // =================================================================
-        // Selection is handled by codeBlockSelectionPlugin (mark decorations)
-        // which works above all backgrounds regardless of z-index.
+        // 选区由 codeBlockSelectionPlugin 按行绘制在代码块背景上方。
         '.cm-md-codeblock': {
             fontFamily:
                 'inherit',
