@@ -4,7 +4,7 @@
  * 选中一段文字后在选区上方出现的小工具条：
  * - 行内格式：加粗 / 斜体 / 删除线 / 行内代码 / 行内公式 / 块公式 / 链接；
  * - 块级格式：标题（H1–H6 / 正文）、引用、列表、任务列表、代码块、分隔线；
- * - 通用：清除格式、复制、撤销 / 重做、选中字数。
+ * - 通用：高级复制（带文件地址）、清除格式、复制、撤销 / 重做、选中字数。
  *
  * 三处宿主共用同一个组件：
  * - 正文编辑器（live / source / viewer）；
@@ -84,8 +84,10 @@ export interface SelectionToolbarOptions {
     resolveTarget: () => SelectionToolbarTarget | null;
     /** 设置开关（关闭后整条工具栏不再出现）。 */
     isEnabled: () => boolean;
-    /** 复制选中文字（文本模式走扩展宿主剪贴板）。 */
+    /** 普通复制：只复制选中文字，不附加任何前缀。 */
     onCopy: (text: string) => void;
+    /** 高级复制：在选中文字首行附加当前文件相对路径。 */
+    onCopyWithPath: (text: string) => void;
 }
 
 /** 打开中的二级菜单。 */
@@ -160,6 +162,11 @@ const ICONS: Record<string, string> = {
     copy:
         '<rect x="5.2" y="5.2" width="8" height="8" rx="1.6"/>' +
         '<path d="M10.8 5.2V3.8A1.8 1.8 0 0 0 9 2H3.8A1.8 1.8 0 0 0 2 3.8V9a1.8 1.8 0 0 0 1.8 1.8h1.4"/>',
+    // 高级复制：文件页 + 复制页，一眼能看出「带上文件来源」
+    'copy-path':
+        '<rect x="5.6" y="4.2" width="7.4" height="8.2" rx="1.4"/>' +
+        '<path d="M10.4 4.2V2.6A1.6 1.6 0 0 0 8.8 1H3.4A1.6 1.6 0 0 0 1.8 2.6v6.6a1.6 1.6 0 0 0 1.6 1.6h2.2"/>' +
+        '<path d="M7.6 7h3.4M7.6 9.6h2.2"/>',
     undo: '<path d="M3.2 7.2h6.4a3.6 3.6 0 0 1 0 7.2H6.2"/><path d="m6.2 4.2-3 3 3 3"/>',
     redo: '<path d="M12.8 7.2H6.4a3.6 3.6 0 0 0 0 7.2h3.4"/><path d="m9.8 4.2 3 3-3 3"/>',
 };
@@ -490,6 +497,10 @@ export class SelectionToolbar {
 
         this.row = document.createElement('div');
         this.row.className = 'lwm-sel-row';
+
+        // ---- 高级复制：始终排在第一位，和普通复制明确区分 ----
+        this.addButton('copy-path', '高级复制', '高级复制（首行带文件地址）');
+        this.addSeparator('copy-sep');
 
         // ---- 行内格式 ----
         this.addButton('bold', '加粗', '加粗 (Ctrl+B)');
@@ -1476,6 +1487,12 @@ export class SelectionToolbar {
                 if (text) this.options.onCopy(text);
                 break;
             }
+            case 'copy-path': {
+                const selection = view.state.selection.main;
+                const text = view.state.sliceDoc(selection.from, selection.to);
+                if (text) this.options.onCopyWithPath(text);
+                break;
+            }
             case 'undo':
                 undo(view);
                 break;
@@ -1488,6 +1505,7 @@ export class SelectionToolbar {
         // 复制 / 撤销重做 / 清除格式后工具栏保持；块级操作后收起
         if (
             action === 'copy' ||
+            action === 'copy-path' ||
             action === 'undo' ||
             action === 'redo' ||
             action === 'clear'

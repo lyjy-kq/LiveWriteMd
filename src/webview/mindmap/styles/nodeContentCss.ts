@@ -127,15 +127,13 @@ export const NODE_CONTENT_CSS = `
     border-radius: 0;
 }
 /* 代码块节点：宽度 40–100 列（40 列是下限，上限走设置 mindmapCodeWidth），
-   高度上限 20 行；长行不换行，超出后在节点内左右滚动。
-   +12px 给底部横向滚动条留位置，避免第 20 行被裁掉。 */
+   高度不封顶，整段代码按真实行数撑开；长行不换行，超出后在节点内左右滚动。 */
 .lwm-node-code {
     min-width: 40ch;
     max-width: var(--lwm-code-width, 60ch);
-    max-height: calc(20 * var(--livewritemd-line-height, 1.7em) + 1.4em + 12px);
 }
 /* 代码块节点自己当滚动容器：mini-CM 的 scroller 关掉滚动，
-   否则横向滚动条会落在内容最底部，被 20 行高度上限裁掉。
+   否则横向滚动条会落在内容最底部，和节点自己的滚动条叠在一起。
    节点滚动时背景、选中高亮和复制按钮一起跟着走，行为更像 VS Code。 */
 .lwm-node.lwm-node-code {
     overflow: auto;

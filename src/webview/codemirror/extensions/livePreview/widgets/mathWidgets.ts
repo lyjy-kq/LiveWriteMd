@@ -19,6 +19,8 @@ import { ensureKatexCss } from '../math/mathRender.js';
 // 主编辑器里算「可用宽高」时要把它们扣掉。
 import {
     MATH_BLOCK_BORDER_PX,
+    MATH_BLOCK_MAX_LINES,
+    MATH_BLOCK_MIN_LINES,
     MATH_BLOCK_PAD_X_EM,
     MATH_BLOCK_PAD_Y_PX,
 } from '../math/mathMetrics.js';
@@ -125,40 +127,61 @@ export class InlineMathWidget extends WidgetType {
 }
 
 // =============================================================================
-// 块级公式：固定 3 行高 + 等比缩放到框内（上下 + 左右）
+// 块级公式：高度随公式自适应（1~3 行）+ 只缩不放
 // =============================================================================
 
 /**
- * 块级公式外框占几行正文。
+ * 公式的首选字号（相对正文基准字号）。
  *
- * 源码里的块级公式是 `$$` / 内容 / `$$` 三行，框高也取 3 行，渲染前后占的高度
- * 一致，光标在源码态和渲染态之间切换时下面的内容不会上下跳。
+ * 1em 时 KaTeX 自己还会乘 1.21，实际字形已经比正文大两成，正好是公式该有的
+ * 观感。只有超宽 / 超过 3 行时才往下缩，**不再为了「填满 3 行」放大单行公式**
+ * —— 那正是渲染后上下各空一行、字号忽大忽小的根源。
  */
-const MATH_BLOCK_LINES = 3;
+const MATH_BLOCK_PREFERRED_SCALE = 1;
 
 /**
- * 公式缩放比例缓存：key 是「可用宽 + 可用高 + 基准字号 + 公式源码」（见 mathScaleKey）。
+ * 行数判断的容差：内容高度略超一行（例如 1.08 行）仍按一行算。
+ *
+ * 公式的字形盒天然比正文行高松一点；不留余量的话，普通单行公式会被判成两行。
+ * 外框是 `height: auto`（CSS 里只有 min/max-height），多出来的这一点点高度
+ * 不会被裁掉，所以容差只影响行数估算，不影响观感。
+ */
+const MATH_LINE_TOLERANCE = 0.1;
+
+/**
+ * 公式缩放比例缓存：key 是「可用宽 + 高度预算 + 基准字号 + 公式源码」
+ * （见 mathScaleKey）。
  *
  * 量自然尺寸必须等元素挂进 DOM（toDOM 里量不到），所以第一次渲染是
- * 「先按原样挂上、下一帧量完再缩」。存下来之后，主编辑器里同一个公式再渲染
- * 就可以同步套缓存，首帧就是缩好的，不会闪；mini-CM 在下一帧按真实盒宽高查缓存。
+ * 「先按首选字号挂上、下一帧量完再决定要不要缩」。存下来之后，主编辑器里
+ * 同一个公式再渲染就可以同步套缓存，首帧就是缩好的，不会闪；mini-CM 在
+ * 下一帧按真实盒宽高查缓存。
  */
 const mathScaleCache = new Map<string, number>();
 
 /**
  * 公式的自然尺寸缓存：key 是「基准字号 + 公式源码」（见 mathNaturalKey）。
  *
- * 缩放比例 = 可用尺寸 / 自然尺寸，保存比例的同时把自然宽高一并存下来：
- * 命中比例缓存时就不用再量，ResizeObserver 重新适配时也能拿到基准尺寸。
+ * 存的是**首选字号下**的宽高。缩放比例 = min(1, 可用宽 / 自然宽,
+ * 高度预算 / 自然高)，保存比例的同时把自然宽高一并存下来：命中比例缓存时
+ * 就不用再量，ResizeObserver 重新适配时也能拿到基准尺寸。
  */
 const mathNaturalSizeCache = new Map<string, { width: number; height: number }>();
+
+/**
+ * 公式最终占几行正文（1~3）的缓存：key 与自然尺寸相同。
+ *
+ * 视口外的块由 CM 按 `estimatedHeight` 估高，多估几行滚动条就会跳；
+ * 量过一次之后把真实行数记下来，后续同一条公式在视口外也能估准。
+ */
+const mathLinesCache = new Map<string, number>();
 
 /** 缓存条目上限：公式缓存本来就小，超了整表清掉即可。 */
 const MATH_CACHE_LIMIT = 200;
 
 /** 内存统计用：公式缩放相关缓存条目数。 */
 export function mathScaleCacheSize(): number {
-    return mathScaleCache.size + mathNaturalSizeCache.size;
+    return mathScaleCache.size + mathNaturalSizeCache.size + mathLinesCache.size;
 }
 
 /**
@@ -219,37 +242,34 @@ function mathLineHeightPx(): number {
 }
 
 /**
- * 块级公式外框的高度（px）= 3 行正文。
+ * 块级公式的高度预算（px）= 最大行数 × 正文行高。
  *
- * 两个用途：**视口外的高度估算**（`estimatedHeight`），以及主编辑器里
- * 算缩放可用高度（要再扣掉上下边框 / 内边距，见 fitMathToBox）。
- * 框的真实高度由 CSS 算（stylesChrome.ts 里 `calc(3 * var(--livewritemd-line-height))`），
- * 两边是同一条公式，所以主编辑器里算出来的和页面上量到的一致。
+ * 用途：**视口外的高度估算**（`estimatedHeight`），以及主编辑器里算缩放
+ * 可用高度（要再扣掉上下边框 / 内边距，见 fitMathToBox）。真实高度并不等于
+ * 它 —— CSS 里外框是 `height: auto`，只在 1 行和 3 行之间夹一个范围。
  *
  * 导图节点 / 幻灯片块不能用它：那边的字号、行高由节点 / 块容器决定
- * （幻灯片会按块覆盖 `--livewritemd-editor-font-size`），要用真实盒高量。
+ * （幻灯片会按块覆盖 `--livewritemd-editor-font-size`），要用真实盒宽高量。
  *
  * **别拿它去写行内 style 的高度**：首次构建时 `.cm-line` 还不存在，
- * 行高只能猜（而且 `getMeasureContext()` 那时退到 body，字号是界面的 16px 而不是
- * 正文的 14px），猜出来的 68px 会被 CM 连同 DOM 一起缓存住 ——
- * widget.eq 为真时 DOM 复用、toDOM 不再跑，框就一直比正文高 8.5px，
- * 下面所有行的行号、点击落点跟着往上偏（2026-09-21 反馈）。
+ * 行高只能猜，猜错的值会被 CM 连同 DOM 一起缓存住（widget.eq 为真时 DOM
+ * 复用、toDOM 不再跑），框就会一直比正文矮/高一截。
  *
- * @returns 外框高度（px）
+ * @returns 高度预算（px）
  */
-function mathBoxHeightPx(): number {
-    return MATH_BLOCK_LINES * mathLineHeightPx();
+function mathBlockMaxHeightPx(): number {
+    return MATH_BLOCK_MAX_LINES * mathLineHeightPx();
 }
 
 /**
- * 缩放缓存的 key：可用宽度 + 可用高度 + 基准字号 + 公式源码。
+ * 缩放缓存的 key：可用宽度 + 高度预算 + 基准字号 + 公式源码。
  *
- * 比例本身 = min(可用高 / 自然高, 可用宽 / 自然宽)，都随基准字号等比变化时
- * 结果不变；但不同容器的行高倍率、可用宽度可能不同（同一可用高度对应不同
- * 基准字号），把基准字号一起放进 key，避免不同模式之间串用比例。
+ * 比例本身 = min(1, 高度预算 / 自然高, 可用宽 / 自然宽)，都随基准字号等比
+ * 变化时结果不变；但不同容器的行高倍率、可用宽度可能不同（同一高度预算对应
+ * 不同基准字号），把基准字号一起放进 key，避免不同模式之间串用比例。
  *
  * @param availW - 外框内容区宽度（px）
- * @param availH - 外框内容区高度（px）
+ * @param availH - 高度预算（px；最大行数 × 行高 − 上下装饰）
  * @param baseFont - 公式所在上下文的基准字号（px）
  * @param tex - 公式源码
  * @returns 缓存 key
@@ -270,22 +290,22 @@ function mathNaturalKey(baseFont: number, tex: string): string {
 }
 
 // =============================================================================
-// 可用宽度：公式不只要装进 3 行高，还不能超出正文 / 节点的左右边界
+// 可用宽度：公式不只要装进 3 行的高度预算，还不能超出正文 / 节点的左右边界
 // =============================================================================
 
 /**
  * 公式外框内容区的可用宽度（px）。
  *
- * 默认直接信外框自己的 `clientWidth`：主编辑器和幻灯片里 `.cm-content`
- * 带着 `max-width`，块级 widget 撑不宽正文，量到的就是真实可用宽。
+ * **不能读外框自己的 `clientWidth`**：外框是 `width: fit-content`（按公式收紧
+ * 成一张卡片），缩放之后它会跟着公式一起变窄；再拿它当上限，下一轮
+ * ResizeObserver 回调就会把「已经缩过的宽度」当成容器上限，形成越缩越小的
+ * 反馈。必须读**外层容器**能给的宽度。三类容器的口径：
  *
- * 导图节点和快速卡片是例外：它们的 mini-CM 里 `.cm-content` 是
- * `flex-shrink: 0`，公式能把内容撑出容器，此时外框的 `clientWidth` 量到的
- * 其实是**公式自己的宽度**（永远「刚好装下」），拿它当上限就永远判不出超宽。
- * 这两类容器改读外层盒子能给的宽度：
  * - 导图节点按内容量尺寸，只能守 CSS 上限 `.lwm-node-math { max-width: 30em }`
  *   （展开态 none = 不限）；
- * - 快速卡片是定宽的，直接用它当前的宽度。
+ * - 快速卡片是定宽的，直接用卡片宽度；
+ * - 主编辑器 / 幻灯片的父级是 `.cm-line`，它的内容盒宽度稳定，而且已经
+ *   扣掉了列表缩进的 padding —— 直接用它的宽度。
  *
  * @param box - 公式外框 `.cm-md-math-block`
  * @param boxStyle - 外框的计算样式（调用方已经取过，避免重复读）
@@ -305,8 +325,8 @@ function mathAvailableWidth(box: HTMLElement, boxStyle: CSSStyleDeclaration): nu
     const node = box.closest<HTMLElement>('.lwm-node');
     if (node) {
         // 导图节点是**按内容量尺寸**的（`.lwm-node` 是 width: max-content），
-        // 节点当前有多宽就意味着公式自然有多宽 —— 拿它当上限会把「小公式放大
-        // 填满 3 行」这条规则卡死。真正该守的是节点的 CSS 上限：
+        // 节点当前有多宽就意味着公式自然有多宽 —— 拿它当上限会让「节点跟着
+        // 公式长宽」失效。真正该守的是节点的 CSS 上限：
         // `.lwm-node-math { max-width: 30em }`；展开态是 none，不限制宽度。
         const style = getComputedStyle(node);
         // 只认计算后的 px（em 会先解析成 px）；`none` / 百分比一律当「不限宽」，
@@ -324,8 +344,7 @@ function mathAvailableWidth(box: HTMLElement, boxStyle: CSSStyleDeclaration): nu
         return Math.max(0, max - nodeChrome - borderX - padX);
     }
 
-    // 快速卡片是定宽的，当前宽度就是硬上限（卡片不会跟着内容长）
-    let limit = Infinity;
+    // 快速卡片是定宽的，卡片宽度就是硬上限（卡片不会跟着内容长）
     const card = box.closest<HTMLElement>('.lwm-qcard');
     if (card) {
         const style = getComputedStyle(card);
@@ -333,10 +352,23 @@ function mathAvailableWidth(box: HTMLElement, boxStyle: CSSStyleDeclaration): nu
             (Number.parseFloat(style.paddingLeft) || 0) +
             (Number.parseFloat(style.paddingRight) || 0);
         const width = card.clientWidth - containerPad;
-        if (width > 0) limit = width;
+        if (width > 0) return Math.max(0, width - borderX - padX);
     }
 
-    return Math.max(0, Math.min(own, limit - borderX - padX));
+    // 主编辑器 / 幻灯片：父级 `.cm-line` 是块级元素，宽度由正文列决定，
+    // 不随公式缩放变化；扣掉它自己的左右 padding 就是公式能用的宽度。
+    const parent = box.parentElement;
+    if (parent) {
+        const style = getComputedStyle(parent);
+        const parentPadX =
+            (Number.parseFloat(style.paddingLeft) || 0) +
+            (Number.parseFloat(style.paddingRight) || 0);
+        const parentWidth = parent.clientWidth - parentPadX;
+        if (parentWidth > 0) return Math.max(0, parentWidth - borderX - padX);
+    }
+
+    // 父级还没布局（首次构建）才退回外框自己的宽度
+    return Math.max(0, own);
 }
 
 /**
@@ -351,9 +383,11 @@ let liveWidthMemoScheduled = false;
 /**
  * 主编辑器里公式外框内容区的可用宽度（px）。
  *
- * 块级公式直接挂在 `.cm-content` 底下，宽度就是正文内容区宽度（正文带着
- * `max-width`，公式撑不宽它）。外框还没进 DOM 时也能算出来，所以缓存命中
- * 时第一帧就能按左右边界缩好。
+ * 块级公式的父级是一条 `.cm-line`，宽度由正文列（带 `max-width`）决定。
+ * 外框还没进 DOM 时也能算出来，所以缓存命中时第一帧就能按左右边界缩好。
+ *
+ * **必须和 mathAvailableWidth 用同一口径**（量 `.cm-line` 内容盒再扣外框
+ * 装饰），否则首帧和挂载后的 key 对不上，缓存永远不命中。
  *
  * @param view - 当前编辑器视图
  * @returns 公式内容区的可用宽度（px）
@@ -362,13 +396,29 @@ function liveMathAvailableWidth(view: EditorView): number {
     const content = view.contentDOM as HTMLElement;
     if (liveWidthMemo?.content === content) return liveWidthMemo.width;
 
-    const style = getComputedStyle(content);
-    const padX =
-        (Number.parseFloat(style.paddingLeft) || 0) +
-        (Number.parseFloat(style.paddingRight) || 0);
     // 外框自己的左右边框 + 内边距
     const chrome = MATH_BLOCK_BORDER_PX * 2 + MATH_BLOCK_PAD_X_EM * contentFontSizePx() * 2;
-    const width = Math.max(0, content.clientWidth - padX - chrome);
+    let width = 0;
+
+    // 优先量一条真实正文行：挂载后量的是「父级 `.cm-line` 内容盒 − 外框装饰」，
+    // 同一口径缓存 key 才对得上。
+    const line = content.querySelector<HTMLElement>('.cm-line');
+    if (line && line.clientWidth > 0) {
+        const lineStyle = getComputedStyle(line);
+        const linePadX =
+            (Number.parseFloat(lineStyle.paddingLeft) || 0) +
+            (Number.parseFloat(lineStyle.paddingRight) || 0);
+        width = Math.max(0, line.clientWidth - linePadX - chrome);
+    }
+
+    // 首次构建时一行正文都还没有：退回 `.cm-content` 的内容盒宽度
+    if (width <= 0) {
+        const style = getComputedStyle(content);
+        const padX =
+            (Number.parseFloat(style.paddingLeft) || 0) +
+            (Number.parseFloat(style.paddingRight) || 0);
+        width = Math.max(0, content.clientWidth - padX - chrome);
+    }
 
     liveWidthMemo = { content, width };
     if (!liveWidthMemoScheduled) {
@@ -382,23 +432,82 @@ function liveMathAvailableWidth(view: EditorView): number {
 }
 
 /**
- * 量出外框内容区的可用宽高（px）。
+ * 量出外框能提供给公式的三样东西：可用宽度、行高、高度预算。
  *
  * 宽度口径见 mathAvailableWidth（导图 / 卡片要按外层容器封顶）；
- * 高度就是外框固定 3 行的高度，扣掉上下内边距。
+ * 行高从外框自己的计算样式读（幻灯片会覆盖 `--livewritemd-line-height`）；
+ * 高度预算 = 最大行数 × 行高 − 上下内边距 / 边框。
  *
  * @param box - 公式外框
- * @returns 可用宽高（px）
+ * @returns 可用宽度 / 行高 / 高度预算（px）与上下装饰占位
  */
-function measureMathBox(box: HTMLElement): { width: number; height: number } {
+function mathBoxMetrics(box: HTMLElement): {
+    width: number;
+    lineHeight: number;
+    maxHeight: number;
+    chromeY: number;
+} {
     const style = getComputedStyle(box);
-    const padY =
+    const fontSize = Number.parseFloat(style.fontSize);
+    const lineHeight =
+        Number.parseFloat(style.lineHeight) ||
+        (Number.isFinite(fontSize) && fontSize > 0 ? fontSize * 1.7 : mathLineHeightPx());
+    // 外框上下真正会吃掉的尺寸：内边距 + 边框（左右那部分由 mathAvailableWidth 扣）
+    const chromeY =
         (Number.parseFloat(style.paddingTop) || 0) +
-        (Number.parseFloat(style.paddingBottom) || 0);
+        (Number.parseFloat(style.paddingBottom) || 0) +
+        (Number.parseFloat(style.borderTopWidth) || 0) +
+        (Number.parseFloat(style.borderBottomWidth) || 0);
     return {
         width: mathAvailableWidth(box, style),
-        height: Math.max(0, box.clientHeight - padY),
+        lineHeight,
+        maxHeight: Math.max(0, MATH_BLOCK_MAX_LINES * lineHeight - chromeY),
+        chromeY,
     };
+}
+
+/**
+ * 按「只缩不放」的口径算最终字号倍率。
+ *
+ * - 首选倍率是 1（KaTeX 自身 1.21 倍已经让公式比正文略大）；
+ * - 超宽按宽度缩，超高（超过 3 行预算）按高度缩；
+ * - 两者都不越界时保持原样 —— 单行公式不再被强行放大到 3 行。
+ *
+ * @param availW - 可用宽度（px；≤0 表示量不到，不限制宽度）
+ * @param availH - 高度预算（px）
+ * @param naturalW - 首选字号下的自然宽度（px）
+ * @param naturalH - 首选字号下的自然高度（px）
+ * @returns 相对基准字号的字号倍率
+ */
+function fitMathScale(
+    availW: number,
+    availH: number,
+    naturalW: number,
+    naturalH: number
+): number {
+    return Math.min(
+        MATH_BLOCK_PREFERRED_SCALE,
+        availW > 0 ? availW / naturalW : Infinity,
+        availH > 0 ? availH / naturalH : Infinity
+    );
+}
+
+/**
+ * 按实际显示高度反推「占几行」。
+ *
+ * 容差见 MATH_LINE_TOLERANCE；结果夹在 1~3 行之间，既给 estimatedHeight 用，
+ * 也用来判断视觉节奏。这里取**最接近的整数**而不是向上取整：外框高度本身
+ * 是 auto（可以是 1.7 行、2.2 行这种小数），四舍五入才最贴近眼睛看到的高度，
+ * 视口外用 estimatedHeight 估高时也不会系统性地多算半行。
+ *
+ * @param height - 公式显示高度 + 上下装饰（px）
+ * @param lineHeight - 正文行高（px）
+ * @returns 1~3 行
+ */
+function mathLinesFor(height: number, lineHeight: number): number {
+    if (!(lineHeight > 0)) return MATH_BLOCK_MIN_LINES;
+    const raw = Math.round(height / lineHeight - MATH_LINE_TOLERANCE);
+    return Math.min(MATH_BLOCK_MAX_LINES, Math.max(MATH_BLOCK_MIN_LINES, raw));
 }
 
 /**
@@ -443,7 +552,8 @@ const mathResizeObservers = new WeakMap<HTMLElement, ResizeObserver>();
  *
  * 为什么需要：比例是按「可用宽高 / 自然尺寸」一次算出来写进 font-size 的，
  * 窗口 / 侧栏变宽变窄、行高设置变化时它不会自己跟着改。不重算的话，
- * 公式会按旧宽度缩着 —— 编辑器变窄后就被左右裁掉。
+ * 公式会按旧宽度缩着 —— 编辑器变窄后就被左右裁掉；反过来变宽后它又
+ * 一直缩着，白白浪费空间。
  *
  * @param box - 公式外框
  * @param inner - 缩放层
@@ -460,13 +570,22 @@ function refitMathBox(box: HTMLElement, inner: HTMLElement): void {
     const naturalHeight = state.naturalHeight * ratio;
     if (naturalWidth <= 0 || naturalHeight <= 0) return;
 
-    const avail = measureMathBox(box);
-    if (avail.height <= 0) return;
-    const scale = Math.min(
-        avail.height / naturalHeight,
-        avail.width > 0 ? avail.width / naturalWidth : Infinity
-    );
+    const { width, lineHeight, maxHeight, chromeY } = mathBoxMetrics(box);
+    if (maxHeight <= 0) return;
+    const scale = fitMathScale(width, maxHeight, naturalWidth, naturalHeight);
     if (!Number.isFinite(scale) || scale <= 0) return;
+
+    // 先把按新基准字号折算过的尺寸写回状态：即使倍率没变（比如字号与行高
+    // 同比例变化），下一次回调也不能在已经折算过的尺寸上再乘一遍 ratio。
+    state.baseFont = baseFont;
+    state.naturalWidth = naturalWidth;
+    state.naturalHeight = naturalHeight;
+    putMathCache(
+        mathLinesCache,
+        mathNaturalKey(baseFont, state.tex),
+        mathLinesFor(naturalHeight * scale + chromeY, lineHeight)
+    );
+
     // 观察器会因为「自己改了公式尺寸」再次触发；比例没变就直接收工
     if (Math.abs(scale - state.scale) < 0.002) return;
 
@@ -475,7 +594,7 @@ function refitMathBox(box: HTMLElement, inner: HTMLElement): void {
     // 记进缓存：之后同一位置再渲染这条公式，首帧就能同步缩好
     putMathCache(
         mathScaleCache,
-        mathScaleKey(avail.width, avail.height, baseFont, state.tex),
+        mathScaleKey(width, maxHeight, baseFont, state.tex),
         scale
     );
 }
@@ -526,37 +645,28 @@ function attachMathAutofit(
 }
 
 /**
- * 把公式缩放到外框里：**正好填满** 3 行，同时不超出左右边界。
+ * 把公式放进外框：**只缩不放**，高度超过 3 行才往下缩。
  *
- * 比例 = min(可用高度 / 自然高度, 可用宽度 / 自然宽度)，不限制「只缩不放」：
- * 小公式会被放大，高公式 / 超宽公式会被缩小。取两者较小值，是因为公式
- * 既不能高过 3 行正文，也不能宽出正文列（导图里是节点盒）——早先只算了
- * 高度，一条超宽公式会被 `overflow: hidden` 从左右两边裁掉。
- *
- * **用 font-size 缩放，不用 transform**：
- * - KaTeX 的尺寸全部是 em，放大字号就是等比放大；
- * - `transform` 只改绘制不改布局。导图节点 / 幻灯片块是按内容
- *   `max-content` 量宽高的，放大后的墨迹会超出量出来的盒子、被
- *   `overflow: hidden` 裁掉（导图里就是「公式右边被切掉一截」）。
- *   字号缩放则布局尺寸一起变，量出来就是最终大小。
+ * 和旧实现（填满固定 3 行）的区别：
+ * - 单行小公式保持首选字号，外框用 `height: auto` 收紧到一行左右，
+ *   渲染后不再上下各空一行；
+ * - 高公式 / 超宽公式才按可用宽高缩小，最多占 3 行；
+ * - 缩放用 font-size 而不是 transform：KaTeX 尺寸全是 em，字号缩放会
+ *   改变布局尺寸，导图节点 / 幻灯片块按内容 `max-content` 量宽高时才能
+ *   量到最终大小（transform 只改绘制，墨迹会超出盒子被裁掉）。
  *
  * 可用尺寸分两套口径：
  * - **主编辑器（live）**：行高来自全局 `--livewritemd-line-height`，宽度就是
- *   正文内容区宽度，都可以直接算出来，缓存命中时首帧就是缩好的（滚动重建不闪）；
+ *   正文内容区宽度，缓存命中时首帧就是缩放好的（滚动重建不闪）；
  * - **mini-CM（导图节点 / 幻灯片块 / 快速卡片）**：字号与行高由所在容器
  *   决定（幻灯片按块覆盖 `--livewritemd-editor-font-size`），只能在挂进
- *   DOM 后从外框的真实盒宽高量。统一用布局像素（clientWidth/clientHeight /
- *   offsetWidth/offsetHeight）：导图外层的 `transform`、幻灯片页面的
- *   CSS `zoom` 都不影响这些值，量出来的比例才和实际排版一致。
- *
- * 外框内边距和边框都要扣掉（常量见 mathMetrics），公式才不会贴着边框；
- * 缩放后墨迹正好落在盒子的内容区里。
+ *   DOM 后从外框的真实盒宽高量。统一用布局像素（clientWidth / offsetWidth），
+ *   导图外层的 transform、幻灯片页面的 CSS zoom 都不影响这些值。
  *
  * @param inner - 包着 KaTeX 输出的缩放层
  * @param tex - 公式源码（当缓存 key 用）
  * @param displayOnly - 是否处于导图 / 幻灯片这类只读显示态 mini-CM
  * @param view - 当前编辑器视图（主编辑器算正文宽度用）
- * @returns void
  */
 function fitMathToBox(
     inner: HTMLElement,
@@ -569,49 +679,56 @@ function fitMathToBox(
     if (!box) return;
 
     /**
-     * 量到自然尺寸后算比例、写缓存并立刻套用。
+     * 量到自然尺寸后算倍率 / 行数、写缓存并立刻套用。
      *
-     * @param availW - 可用宽度（px；0 表示量不到，不限制宽度）
-     * @param availH - 可用高度（px）
+     * @param availW - 可用宽度（px；≤0 表示量不到，不限制宽度）
+     * @param lineHeight - 正文行高（px）
+     * @param maxHeight - 高度预算（px）
      * @param baseFont - 基准字号（px）
-     * @param naturalWidth - 缩放前的自然宽度（px）
-     * @param naturalHeight - 缩放前的自然高度（px）
+     * @param naturalW - 首选字号下的自然宽度（px）
+     * @param naturalH - 首选字号下的自然高度（px）
+     * @param chromeY - 外框上下内边距 + 边框（px）
      */
     const measureAndApply = (
         availW: number,
-        availH: number,
+        lineHeight: number,
+        maxHeight: number,
         baseFont: number,
-        naturalWidth: number,
-        naturalHeight: number
+        naturalW: number,
+        naturalH: number,
+        chromeY: number
     ): void => {
-        if (availH <= 0 || naturalWidth <= 0 || naturalHeight <= 0) return;
-        // 左右和上下谁先到边界就按谁缩
-        const scale = Math.min(
-            availH / naturalHeight,
-            availW > 0 ? availW / naturalWidth : Infinity
-        );
+        if (maxHeight <= 0 || naturalW <= 0 || naturalH <= 0) return;
+        // 只缩不放：超宽按宽缩，超过 3 行按高缩，否则保持首选字号
+        const scale = fitMathScale(availW, maxHeight, naturalW, naturalH);
         if (!Number.isFinite(scale) || scale <= 0) return;
-        putMathCache(mathScaleCache, mathScaleKey(availW, availH, baseFont, tex), scale);
+
+        putMathCache(mathScaleCache, mathScaleKey(availW, maxHeight, baseFont, tex), scale);
         putMathCache(mathNaturalSizeCache, mathNaturalKey(baseFont, tex), {
-            width: naturalWidth,
-            height: naturalHeight,
+            width: naturalW,
+            height: naturalH,
         });
+        putMathCache(
+            mathLinesCache,
+            mathNaturalKey(baseFont, tex),
+            mathLinesFor(naturalH * scale + chromeY, lineHeight)
+        );
         applyMathScale(inner, scale);
-        attachMathAutofit(box, inner, tex, baseFont, naturalWidth, naturalHeight, scale);
+        attachMathAutofit(box, inner, tex, baseFont, naturalW, naturalH, scale);
     };
 
     if (displayOnly) {
         // 导图节点 / 幻灯片块 / 快速卡片：等挂进 DOM 之后，从外框真实盒尺寸量。
-        // 首帧量不到也无所谓 —— 外框尺寸不随缩放变化，不会推动外部布局。
+        // 首帧量不到也无所谓 —— 外框高度是内容撑出来的，下一帧会修正。
         requestAnimationFrame(() => {
             if (!inner.isConnected || box.clientHeight <= 0) return;
-            const avail = measureMathBox(box);
-            if (avail.height <= 0) return;
             // 基准字号是缩放前内容继承到的字号（box 自己不会被缩放）
             const style = getComputedStyle(box);
             const baseFont = Number.parseFloat(style.fontSize) || contentFontSizePx();
+            const { width, lineHeight, maxHeight, chromeY } = mathBoxMetrics(box);
+            if (maxHeight <= 0) return;
             const cached = mathScaleCache.get(
-                mathScaleKey(avail.width, avail.height, baseFont, tex)
+                mathScaleKey(width, maxHeight, baseFont, tex)
             );
             if (cached !== undefined) {
                 applyMathScale(inner, cached);
@@ -632,24 +749,28 @@ function fitMathToBox(
             // 用 offsetWidth/offsetHeight（布局像素）而不是 rect：rect 会被导图的
             // transform 和幻灯片的 zoom 放大，和可用宽高不是一个坐标空间
             measureAndApply(
-                avail.width,
-                avail.height,
+                width,
+                lineHeight,
+                maxHeight,
                 baseFont,
                 inner.offsetWidth,
-                inner.offsetHeight
+                inner.offsetHeight,
+                chromeY
             );
         });
         return;
     }
 
-    // 主编辑器：可用高度 = 3 行 − 上下边框 / 内边距；
+    // 主编辑器：高度预算 = 3 行 − 上下边框 / 内边距；
     // 可用宽度 = 正文内容区宽 − 左右边框 / 内边距
-    const availH = mathBoxHeightPx() - 2 * (MATH_BLOCK_PAD_Y_PX + MATH_BLOCK_BORDER_PX);
+    const lineHeight = mathLineHeightPx();
+    const chromeY = 2 * (MATH_BLOCK_PAD_Y_PX + MATH_BLOCK_BORDER_PX);
+    const maxHeight = Math.max(0, mathBlockMaxHeightPx() - chromeY);
     const availW = liveMathAvailableWidth(view);
     const baseFont = contentFontSizePx();
-    const cached = mathScaleCache.get(mathScaleKey(availW, availH, baseFont, tex));
+    const cached = mathScaleCache.get(mathScaleKey(availW, maxHeight, baseFont, tex));
     if (cached !== undefined) {
-        // 缓存命中：同步套用，首帧就是缩好的
+        // 缓存命中：同步套用，首帧就是缩放好的
         applyMathScale(inner, cached);
         const natural = mathNaturalSizeCache.get(mathNaturalKey(baseFont, tex));
         if (natural) {
@@ -659,14 +780,53 @@ function fitMathToBox(
     }
 
     // 第一帧量不到（元素还没进 DOM）：下一帧补量。
-    // 外框尺寸是固定的，所以这一帧的量与不量都不会让下面的内容移位。
+    // 外框高度本来就是内容撑的，首帧按首选字号显示已经接近最终效果，不会像
+    // 旧实现那样先占满 3 行再突然收紧。
     requestAnimationFrame(() => {
         if (!inner.isConnected) return;
-        // 首次构建时正文可能还没排版（宽度为 0），下一帧再取一次
-        const width = availW > 0 ? availW : liveMathAvailableWidth(view);
-        const rect = inner.getBoundingClientRect();
-        measureAndApply(width, availH, baseFont, rect.width, rect.height);
+        const metrics = mathBoxMetrics(box);
+        // 首次构建时正文可能还没排版（宽度为 0），退回同步算的宽度
+        const width = metrics.width > 0 ? metrics.width : availW;
+        measureAndApply(
+            width,
+            metrics.lineHeight,
+            metrics.maxHeight,
+            baseFont,
+            inner.offsetWidth,
+            inner.offsetHeight,
+            metrics.chromeY
+        );
     });
+}
+
+/**
+ * 第一次渲染时按源码猜「大概几行」，给 `estimatedHeight` 兜底。
+ *
+ * 不追求精确 —— 看到分式 / 根式 / 矩阵 / 多行推导就往上加一档，真正的
+ * 大块（矩阵、cases、aligned 这类环境）才按 3 行算。量过一次之后会被
+ * mathLinesCache 里的真实行数覆盖。
+ *
+ * @param tex - 公式源码（不含 `$$`）
+ * @returns 1~3 行的估算
+ */
+function estimateMathLines(tex: string): number {
+    let lines = MATH_BLOCK_MIN_LINES;
+    // 矩阵 / cases / aligned 这类环境天生是多行高度
+    if (/\\begin\{/.test(tex)) {
+        lines = MATH_BLOCK_MAX_LINES;
+    } else if (
+        // 分式、根式、求和 / 积分等会把上下撑开，通常要两行
+        /\\(d?frac|tfrac|sqrt|sum|prod|int|iint|iiint|oint|lim|binom|overbrace|underbrace|overline|underline|substack)/.test(
+            tex
+        )
+    ) {
+        lines = 2;
+    }
+    // 源码里显式的换行（aligned / 多行公式）也会加高
+    const explicitBreaks = (tex.match(/\\\\/g) ?? []).length;
+    if (explicitBreaks >= 2) lines = Math.max(lines, 2);
+    if (explicitBreaks >= 4) lines = MATH_BLOCK_MAX_LINES;
+    return Math.min(MATH_BLOCK_MAX_LINES, Math.max(MATH_BLOCK_MIN_LINES, lines));
 }
 
 /**
@@ -686,13 +846,16 @@ export class BlockMathWidget extends WidgetType {
         super();
     }
     /**
-     * 高度是**固定**的 3 行，不用量也知道 —— 视口外的公式靠它估高度，
-     * 估得准，滚动条才不会跳。
+     * 视口外的高度估算。
      *
-     * 这只是个估算：视口里的公式 CM 会拿真实盒高盖掉它（见 styles.ts 上的说明）。
+     * 量过行数的公式按真实行数报（缓存里记着 1~3 行）；第一次见到的公式
+     * 用源码粗估（含分式 / 矩阵 / 多行推导的多半更高）。视口里的公式 CM 会
+     * 拿真实盒高盖掉它，所以这里只要别差得太离谱，滚动条就不会跳。
      */
     get estimatedHeight(): number {
-        return mathBoxHeightPx();
+        const key = mathNaturalKey(contentFontSizePx(), this.tex);
+        const lines = mathLinesCache.get(key) ?? estimateMathLines(this.tex);
+        return lines * mathLineHeightPx();
     }
 
     eq(other: BlockMathWidget): boolean {
@@ -720,9 +883,9 @@ export class BlockMathWidget extends WidgetType {
     toDOM(view: EditorView): HTMLElement {
         const div = document.createElement('div');
         div.className = 'cm-md-math-block';
-        // 高度**不写行内 style**：由 styles.ts 的 `calc(3 * var(--livewritemd-line-height))` 算。
-        // 这里写死一段 px 会永久生效（widget.eq 为真时 CM 复用 DOM、toDOM 不再跑），
-        // 而首次构建那一刻量不到行高，写下去的就是个错值 —— 下面每一行都会跟着偏。
+        // 高度**不写行内 style**：CSS 里只有 min-height（1 行）/ max-height（3 行），
+        // 真实高度由公式自己撑开。写死 px 会永久生效（widget.eq 为真时 CM 复用
+        // DOM、toDOM 不再跑），而首次构建那一刻量不到行高，写下去的就是个错值。
         // 点击公式 → 光标落在点击处 → 整段公式进入文本模式
         div.addEventListener('mousedown', (event: MouseEvent) => {
             if (event.button !== 0) return;
@@ -731,7 +894,8 @@ export class BlockMathWidget extends WidgetType {
             placeMathCaret(view, div, this.tex, this.sourceFrom, this.sourceTo, event);
         });
 
-        // KaTeX 的输出包一层：缩放只作用在这一层（font-size），外框高度不受影响
+        // KaTeX 的输出包一层：缩放只作用在这一层（font-size），外框负责把内容
+        // 高度夹进 1~3 行的预算里
         const inner = document.createElement('div');
         inner.className = 'cm-md-math-inner';
         try {
@@ -746,9 +910,9 @@ export class BlockMathWidget extends WidgetType {
             inner.textContent = `$$${this.tex}$$`;
         }
         div.appendChild(inner);
-        // 缩放填满 3 行、且不超出左右边界：主编辑器可直接按全局行高 / 正文宽度算，
-        // mini-CM（导图 / PPT / 卡片）要等挂进 DOM 后按所在容器的真实盒宽高量
-        //（见 fitMathToBox）。
+        // 只缩不放：保持首选字号，超宽 / 超 3 行才缩。主编辑器可直接按全局
+        // 行高 / 正文宽度算，mini-CM（导图 / PPT / 卡片）要等挂进 DOM 后按
+        // 所在容器的真实盒宽高量（见 fitMathToBox）。
         fitMathToBox(inner, this.tex, view.state.facet(livePreviewDisplayOnly), view);
         return div;
     }

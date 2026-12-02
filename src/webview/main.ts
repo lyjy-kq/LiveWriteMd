@@ -34,11 +34,7 @@ import {
     type SelectionToolbarTarget,
 } from './editing/selectionToolbar.js';
 import { copyTextToClipboard } from './codemirror/editorCreate.js';
-import {
-    installDocumentCopyPathPrefix,
-    isTextEditorMode,
-    withDocumentPath,
-} from './editing/documentClipboard.js';
+import { withDocumentPath } from './editing/documentClipboard.js';
 import { settingsState } from './settings/settingsState.js';
 import { settingsPanel } from './settings/settingsPanel.js';
 import {
@@ -357,10 +353,10 @@ function initialize(): void {
     ctx.selectionToolbar = new SelectionToolbar({
         resolveTarget: resolveSelectionToolbarTarget,
         isEnabled: () => settingsState.getBoolean('selectionToolbar'),
-        // 复制走扩展宿主的剪贴板通道（webview 原生剪贴板在 VS Code 里不稳）
-        // 三个文本模式复制正文时，首行统一带上文档相对路径
-        onCopy: (text) =>
-            copyTextToClipboard(isTextEditorMode() ? withDocumentPath(text) : text),
+        // 普通复制：保持纯净，只写选中文字本身
+        onCopy: (text) => copyTextToClipboard(text),
+        // 高级复制：正文 / 导图 / 幻灯片三种宿主都带上文档相对路径
+        onCopyWithPath: (text) => copyTextToClipboard(withDocumentPath(text)),
     });
     // 调试句柄（与 __lwmDebug 同一思路）：无头探针 / DevTools 看工具栏状态
     (window as unknown as { __lwmSelToolbar?: SelectionToolbar }).__lwmSelToolbar =
@@ -506,8 +502,8 @@ function initialize(): void {
     messageHandler.setup();
     sendLog('INFO', 'WebviewMessageHandler listener registered');
 
-    // 实时 / 源码模式走浏览器原生 copy 事件，在这里统一补文档路径首行
-    installDocumentCopyPathPrefix();
+    // Ctrl+C 保持浏览器 / CodeMirror 的普通复制行为，不再拦截加文件路径
+    // （需要带路径时用浮动工具条首个「高级复制」）
 
     // Set up focus listener to restore ctx.editor focus when webview receives focus
     // This fixes the issue where clicking on webview from outside (e.g., desktop)

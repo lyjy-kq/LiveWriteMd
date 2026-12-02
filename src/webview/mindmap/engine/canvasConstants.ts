@@ -42,6 +42,16 @@ export const PREWARM_DELAY_MS = 250;
 export const PREWARM_CAP = 600;
 /** 按下后移动超过该距离才算拖动（像素）。 */
 export const DRAG_THRESHOLD = 5;
+/**
+ * 画布平移手势里「算点击还是算拖动」的容差（像素）。
+ *
+ * 注意：这个值**只影响 pointerup 时要不要触发「点空白」**，不再用于
+ * 决定平移何时开始。平移必须从第一个 pointermove 就 1:1 跟手，否则
+ * 会先冻住 3px、跨过阈值再一次性补位移，手感就是「点了不动，轻轻一动
+ * 画面猛地跳一段」。移动量小于该容差时，松手会把 pan 恢复到按下时的
+ * 位置，纯点击不会把画布蹭偏。
+ */
+export const PAN_CLICK_SLOP = 3;
 /** 拖到边缘多少像素内自动平移。 */
 export const AUTO_PAN_EDGE = 48;
 /** 自动平移每帧步长（像素）。 */

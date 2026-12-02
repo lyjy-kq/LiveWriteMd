@@ -14,6 +14,7 @@ import {
     SelectionToolbar,
     type SelectionToolbarTarget,
 } from './editing/selectionToolbar.js';
+import { withPathPrefix } from './editing/documentClipboard.js';
 import { settingsState } from './settings/settingsState.js';
 import {
     setPerfSnapshotProvider,
@@ -40,6 +41,7 @@ interface IncomingMessage {
     content?: string;
     theme?: ThemeType;
     documentUri?: string;
+    documentRelativePath?: string;
     allSettings?: Record<string, SettingValue>;
 }
 
@@ -105,6 +107,8 @@ let app: MindMapApp | null = null;
 let currentTheme: ThemeType = 'dark';
 /** 当前文件名（虚拟根文本）。 */
 let currentFileName = '';
+/** 当前文档相对路径（「高级复制」首行使用）。 */
+let currentRelativePath = '';
 /** 当前全文：性能浮层要报「行 / KB」，面板没有 CM 只能自己留一份。 */
 let currentContent = '';
 /** 选中文字浮动工具栏（独立面板同样要有格式 + 拆分入口）。 */
@@ -202,6 +206,12 @@ function ensureSelectionToolbar(): void {
         isEnabled: () => settingsState.getBoolean('selectionToolbar'),
         // 面板没有主 webview 的剪贴板 relay，交给扩展宿主写系统剪贴板
         onCopy: (text) => vscode.postMessage({ type: 'copyToClipboard', text }),
+        // 高级复制：首行带上当前文档相对路径
+        onCopyWithPath: (text) =>
+            vscode.postMessage({
+                type: 'copyToClipboard',
+                text: withPathPrefix(text, currentRelativePath),
+            }),
     });
 }
 
@@ -212,6 +222,7 @@ window.addEventListener('message', (event: MessageEvent) => {
         if (msg.type === MESSAGE_TYPES.INIT) {
             currentTheme = msg.theme ?? 'dark';
             currentFileName = fileNameFromUri(String(msg.documentUri ?? ''));
+            currentRelativePath = String(msg.documentRelativePath ?? '');
             currentContent = String(msg.content ?? '');
             // 面板没有主编辑器那套初始化，字体 / 颜色等 CSS 变量要自己落到
             // :root，否则「英文字体 / 中文字体」等设置在这个独立窗口里不生效。

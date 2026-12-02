@@ -153,6 +153,11 @@ export const BLOCK_STYLES = {
             alignItems: 'stretch',
             justifyContent: 'center',
             lineHeight: '1.7',
+            // 行高下限与 `.cm-md-tcell` 的 min-height 同源（1.7em + 6px）：
+            // 紧凑表格（`|**粗**|`）进入整格源码态时，格子的 min-height 会跟着
+            // 缩放后的字号变小；单列表格没有别的格子把它 stretch 住，行会缩矮。
+            // 给行自己一个下限，聚焦 / 失焦时表格高度才稳定。
+            minHeight: 'calc(1.7em + 6px)',
             // 横向 padding 必须清零：列宽分配的上限是「正文文字区宽度」（见
             // tableRender 的 availableWidth，已扣过 cm-content 的 32px padding），
             // 但行盒自己再留 4px 横 padding，格子铺满上限时就会把行盒撑出 4px、

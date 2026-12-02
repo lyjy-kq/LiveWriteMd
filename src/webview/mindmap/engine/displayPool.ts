@@ -206,22 +206,8 @@ export function createDisplay(c: MapCanvas, node: MapNode) : void {
             const current = nodeRef.current;
             if (!current.wrapper || c.editingUid === current.uid) return;
             if (current.display?.editing || current.display?.destroyed) return;
-            // 代码节点达到 max-height 上限后，节点尺寸已经封顶：
-            // 之后 CM 只是把视口外的行补渲染出来，不会改变节点宽高。
-            // 这时再排一次「挪进离屏测量层 → 量 → 挪回来」纯属浪费 ——
-            // 用户滚动代码节点时正好触发，会闪一下白并把 scrollTop 重置回顶部。
-            if (current.kind === 'code') {
-                const maxHeight = Number.parseFloat(
-                    getComputedStyle(current.wrapper).maxHeight
-                );
-                if (
-                    Number.isFinite(maxHeight) &&
-                    maxHeight > 0 &&
-                    current.wrapper.clientHeight >= maxHeight - 1
-                ) {
-                    return;
-                }
-            }
+            // 代码节点不再有高度上限，CM 首帧之后补渲染出来的行会真实改变
+            // 节点高度，这里和其他文本节点一样重新测量即可。
             c.settleUids.add(current.uid);
             c.scheduleMeasureSettle();
         },
@@ -461,6 +447,15 @@ export function scheduleMeasureSettle(c: MapCanvas, forceAll = false) : void {
  */
 export function settleMounted(c: MapCanvas) : void {
     if (!c.root || !c.active) return;
+    // 手势期间绝不补测：补测一旦发现节点宽高变化就会 relayout，整棵树的
+    // 世界坐标会整体平移；用户正拖画布时，画面会在第一下移动附近突然
+    // 「跳一段」（尤其根节点从占位估值换成真实宽度时，所有子节点都会
+    // 向右挪）。这里和换真泵、预热一样把手势当成独占期，松手后再量。
+    // 注意要重新排一次，否则被挡下的这批 settleUids 会一直躺在队列里。
+    if (c.interactionActive()) {
+        c.scheduleMeasureSettle();
+        return;
+    }
     const span = beginSpan('map.settle');
     const forceAll = c.settleForceAll;
     c.settleForceAll = false;

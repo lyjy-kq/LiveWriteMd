@@ -68,7 +68,7 @@ import {
     type OpenScaleInput,
 } from './openScale.js';
 import { computeOpenScalesWrapped } from './openWrap.js';
-import { isTableLikeBlock, splitRowText } from '../table/tableDetect.js';
+import { isTableLikeBlock } from '../table/tableDetect.js';
 // 引用聚焦的悬挂缩进要叠在「正文与行号线距离」之上（.cm-line 的默认左内边距）
 import { settingsState } from '../../../../settings/settingsState.js';
 import { isSetextBeforeFence } from '../ranges.js';
@@ -233,34 +233,6 @@ export function computeFocusSignature(state: EditorState, tree: Tree): string {
 // =============================================================================
 
 /**
- * 这个区间是不是「把表格的一整格包住了」。
- *
- * 用文本切格子（`splitRowText`）而不是查语法树里的 `TableCell`：
- * tableRender 画格子时分了两条路 —— 正常表格走语法树，**被解析成标题/段落、其实是
- * 表格**的那种兜底块走文本（见 findTextTables），而 `splitRowText` 正是两条路共用的
- * 切法，跟它对齐才能不漏掉兜底表格里的格子。
- *
- * 只在「整格」时返回 true：区间只盖住格子的一部分（`前**粗**后` 那种）不会有问题 ——
- * 那时外层 span 是套在格子**里面**的，格子本身还是整行的直接子元素。
- *
- * @param state - 编辑器状态
- * @param from - 区间起点（文档位置）
- * @param to - 区间终点（文档位置）
- * @returns 包住了某一整格时返回 true
- */
-function isWholeTableCell(state: EditorState, from: number, to: number): boolean {
-    const line = state.doc.lineAt(from);
-    // 跨行的区间不可能是格子（表格的一行就是一格）
-    if (line.to < to) return false;
-    // 方向别写反：要的是「区间**盖住**了整格」（from <= 格子头、格子尾 <= to），
-    // 不是「区间落在格子里」—— 后者连 `前 **粗** 后` 都会命中，格子里的加粗
-    // 就再也拿不到宽度补偿了。
-    return splitRowText(line.text).some(
-        (seg) => from <= line.from + seg.from && line.from + seg.to <= to
-    );
-}
-
-/**
  * 找出聚焦块里**所有**行内元素（每个最多收一层，只收最外层）。
  *
  * 为什么是「所有」而不是「与选区相交的那些」：非空选区会让**整块**退回源码文本
@@ -396,10 +368,6 @@ export function collectFocusDecorations(
         for (const node of nodes) {
             const info = describeOpenElement(node);
             if (!info) continue;
-            if (isWholeTableCell(state, info.from, info.to)) {
-                pushSourceMarks(info);
-                continue;
-            }
             // 跨硬换行的格式在 CodeMirror 中有多个独立行盒，分别量各行的占位。
             const from = Math.max(info.from, renderWindow?.from ?? info.from);
             const to = Math.min(info.to, renderWindow?.to ?? info.to);
@@ -433,13 +401,12 @@ export function collectFocusDecorations(
     // -------------------------------------------------------------------------
     // 活动元素：整块展开成源码，并整体缩放，使宽度与渲染态一致
     // -------------------------------------------------------------------------
-    // 表格格子里的元素只展开、**不缩放**（见下面的 isWholeTableCell）。
-    // 那个带缩放的外层 span 在「元素正好是一整格」时会把「格子」套在自己里面，而格子的
-    // 盒子是靠「作为整行的 flex item」撑出来的（见 tableRender.ts）——一旦变成别人的
-    // 子元素，就只剩行内元素语义，定宽 / 内边距 / 边框 / min-height 全部失效：
-    // 实测点进一个整格加粗的格子后，它从 92×29.8 缩成 81×17，而整行是
-    // justify-content:center 排列的，右边那些格子跟着一起往左挪 —— 就是「边框缩小并乱位」。
-    // 格子宽度本来就是钉死的，用不着靠字号缩放去补偿宽度，所以那层 span 直接不挂。
+    // 表格格子里的元素也走同一套缩放：标准写法 `| **粗** |` 里格子 mark 包住
+    // 末尾空格，缩放 span 会落在 `.cm-md-tcell` **内部**；紧凑写法 `|**粗**|`
+    // 两边 range 完全重合时 span 会反过来套住格子，由 CSS 的
+    // `.cm-md-src-open:has(> .cm-md-tcell) { display: contents }` 让 span
+    // 不生成盒子，格子重新成为表格行的 flex item —— 宽度 / 边框 / 高度不受影响，
+    // 但 font-size / letter-spacing 仍会继承进格子，宽度补偿照常生效。
     // 行级强制区间（mousedown 待选 / 双击钉住）：即使光标正停在某个元素里，
     // 也要按「整行所有元素一起展开」处理 —— 用户从行内任何位置按下都得看到
     // 全句的修饰符。判据放在 activeNode 之前，否则只会展开光标所在的那一个。

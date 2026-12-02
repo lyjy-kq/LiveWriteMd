@@ -9,6 +9,7 @@
 // 公式外框的内边距 / 边框：CSS 与缩放计算共用同一组常量（见 mathMetrics）
 import {
     MATH_BLOCK_BORDER_PX,
+    MATH_BLOCK_MAX_LINES,
     MATH_BLOCK_PAD_X_EM,
     MATH_BLOCK_PAD_Y_PX,
 } from '../math/mathMetrics.js';
@@ -252,76 +253,90 @@ export const CHROME_STYLES = {
         '.cm-md-math-inline math': {
             fontSize: '1em',
         },
-        // 块级公式的外框**照着代码块的框来做**（同样的圆角、底色、内边距）：
-        // 公式和代码块在正文里是同一类「整块的东西」，长得一样看着才顺；
-        // 公式本身仍然居中，字号比正文大一点。
-        // 公式一律整体缩放**正好填满**这个框（见 mathWidgets.ts）：小的放大、大的缩小，
-        // 于是「一行的小公式」和「六行的长推导」在正文里占的高度是同一个数 ——
-        // 打字、滚动时下面的内容不会跳，翻文档时视觉节奏也一致。
-        // 缩放上限同时看**上下和左右**：高度按 3 行算，宽度按正文内容区算，
-        // 哪个先到边界就按哪个缩。只算高度的话，超宽公式会被 overflow 从左右裁掉。
-        // 缩放用的是 font-size 而不是 transform：布局尺寸会跟着变，导图节点 /
-        // 幻灯片块按内容量尺寸时才能量到缩放后的真实大小（transform 会让墨迹
-        // 超出盒子被裁掉）。内容居中，宽度受限时两侧不会溢出。
+        // 块级公式：一张随公式大小收紧的浅色卡片。
         //
-        // 上下各留 1px padding：公式缩放后紧贴边框，留一点余量免得字形被
-        // 圆角 / 边框切到（fitMathToBox 算可用宽高时会把 padding 和边框扣掉，
-        // 常量在 math/mathMetrics.ts，和这里的 CSS 同源）。
+        // 高度**不写死**：min-height 一行、max-height 三行，真实高度由公式自己
+        // 撑开（mathWidgets 只往里缩，不会为了填满框把公式放大）。于是单行公式
+        // 就是一行高，不再上下各空一行；多行推导最多三行，超了就整体缩小。
         //
-        // 高度**就是 3 行**（源码 `$$` / 内容 / `$$` 正好三行），而且这条公式写在这里、
-        // 不写进行内 style：
-        //   - 行高跟着 `--livewritemd-line-height`（webviewContent.ts 注进来的用户设置），
-        //     用 em 现算，所以改字号/滚轮缩放/换行高设置都会自己跟上；
-        //   - 换成 JS 写死的 px 会**钉死**在首次构建那一刻：那时 `.cm-line` 还不存在，
-        //     行高量不到、只能猜，猜错的值会被 CM 连同 DOM 一起缓存住
-        //     （widget.eq 为真时 DOM 复用、toDOM 不再跑），框就一直比正文高一截。
+        // 高度用 `var(--livewritemd-line-height)` 表达而不是写 px：
+        // 改字号 / 行高设置 / 滚轮缩放时 CSS 自己会跟上，不用等 JS 重算；
+        // 行高变量在 webviewContent 里注入，幻灯片会按页覆盖。
         //
-        // **上下不许有 margin**：这个框是块级 widget，直接挂在 `.cm-content` 底下，
-        // 而 CM 量块高量的是「元素自己的盒」—— margin 在盒子外面，量不到。
-        // 于是高度表里少掉的正是这两条 margin，下面每一行的行号、点击落点
-        // 统统往上偏同样多（2026-09-21 反馈：框比正文高，点下面的行差半行）。
-        // 留白一律用 padding 做在盒子**里面**，或者交给源码里的空行。
+        // **上下不许有 margin**：这个框是块级 widget，挂在正文行 `.cm-line` 里，
+        // 而 CM 量块高量的是「元素自己的盒」—— margin 在盒子外面，量不到，
+        // 会让下面每一行的行号 / 点击落点整体偏移。留白一律用盒子内部的 padding。
+        // 左右 auto margin 只负责居中，不影响高度。
         '.cm-md-math-block': {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            height: 'calc(3 * var(--livewritemd-line-height, 1.7em))',
+            // 按内容收紧成一张居中的卡片：短公式不再拉成一条横贯正文的空带，
+            // 超宽公式则被 max-width 卡在正文列内。
+            width: 'fit-content',
+            maxWidth: '100%',
+            minHeight: 'var(--livewritemd-line-height, 1.7em)',
+            maxHeight: `calc(${MATH_BLOCK_MAX_LINES} * var(--livewritemd-line-height, 1.7em))`,
             overflow: 'hidden',
             textAlign: 'center',
-            margin: '0',
-            // 上下 1px 是缩放后的呼吸位，左右沿用原来的留白。
+            margin: '0 auto',
+            // 上下 3px 是字形与圆角之间的呼吸位，左右沿用 0.9em。
             // 这几个数同时在 mathWidgets 里参与可用宽高的计算，统一从 mathMetrics 取。
             padding: `${MATH_BLOCK_PAD_Y_PX}px ${MATH_BLOCK_PAD_X_EM}em`,
-            borderRadius: '12px',
-            border: `${MATH_BLOCK_BORDER_PX}px solid rgba(255, 255, 255, 0.12)`,
-            backgroundColor: 'var(--vscode-textCodeBlock-background, rgba(128,128,128,0.08))',
+            borderRadius: '10px',
+            // 比代码块更轻的一层底色 + 极细边线：公式是「一块内容」，但不需要
+            // 代码块那么重的框。深色主题用低透明度白线，浅色主题单独覆盖。
+            border: `${MATH_BLOCK_BORDER_PX}px solid rgba(255, 255, 255, 0.07)`,
+            backgroundColor: 'var(--vscode-textCodeBlock-background, rgba(128,128,128,0.06))',
+            boxShadow: '0 1px 2px rgba(0, 0, 0, 0.12)',
             boxSizing: 'border-box',
+            transition: 'border-color 0.12s ease, background-color 0.12s ease',
             // 公式整块是替换 widget，光标进不去 —— 鼠标样式明示「可以点进去改源码」
             cursor: 'text',
         },
-        // 缩放层：公式通过 font-size 缩放到正好填满 3 行。
+        // 缩放层：字号由 mathWidgets 按需写进 font-size（只缩不放）。
         // 不用 transform —— 字号缩放会改变布局尺寸，导图 / 幻灯片量到的
-        // 就是缩放后的宽高（transform 只管绘制，会被节点盒子裁掉）。
+        // 就是最终宽高（transform 只管绘制，会被节点盒子裁掉）。
         '.cm-md-math-inner': {
             display: 'block',
+            lineHeight: '1',
+            fontSize: '1em',
         },
-        // KaTeX 的 display 公式自带上下各 1em 的 margin。这层 margin 会被一起缩放，
-        // 量到的高度里就混进了空白，公式缩完后墨迹只占 3 行中的 2 行多、填不满。
-        // 清掉之后 inner 的高度就是公式墨迹本身，`avail / natural` 才等于「正好填充」。
+        // KaTeX 的 display 公式自带上下各 1em 的 margin。不清掉的话外框高度里
+        // 会混进空白，看起来又变成「公式上下各空一行」。
         '.cm-md-math-inner .katex-display': {
             margin: '0',
         },
         '.cm-md-math-block:hover': {
-            borderColor: 'rgba(79, 193, 255, 0.45)',
+            borderColor: 'rgba(79, 193, 255, 0.38)',
+            backgroundColor: 'rgba(79, 193, 255, 0.07)',
         },
         '&light .cm-md-math-block': {
-            border: `${MATH_BLOCK_BORDER_PX}px solid rgba(0, 0, 0, 0.1)`,
-            backgroundColor: 'var(--vscode-textCodeBlock-background, rgba(0, 0, 0, 0.035))',
+            border: `${MATH_BLOCK_BORDER_PX}px solid rgba(0, 0, 0, 0.06)`,
+            backgroundColor: 'var(--vscode-textCodeBlock-background, rgba(0, 0, 0, 0.025))',
+            boxShadow: '0 1px 2px rgba(0, 0, 0, 0.04)',
         },
         '&light .cm-md-math-block:hover': {
-            borderColor: 'rgba(9, 105, 218, 0.45)',
+            borderColor: 'rgba(9, 105, 218, 0.32)',
+            backgroundColor: 'rgba(9, 105, 218, 0.05)',
         },
+        // MathML 副本只用于复制 / 无障碍，字号跟正文一致即可；可见字形由
+        // KaTeX HTML 输出承担，避免这里再乘一次倍率。
         '.cm-md-math-block math': {
-            fontSize: '1.15em',
+            fontSize: '1em',
+        },
+        // CM6 会在块级 widget 前后各插一个 `<img class="cm-widgetBuffer">`，
+        // 默认是 inline + height:1em。它们各自撑出一个行盒，公式所在的
+        // `.cm-line` 因此上下各多出约一行空高（不是公式卡片的 padding）。
+        // 把这两个占位从行内流里拿出来（仍留在 DOM 里，CM 的光标 / 命中
+        // 映射还认它），再把这行的行高归零，父行高度就只剩公式卡片本身。
+        // 只匹配「直接子级有 math-block」的行：行内公式和普通正文不受影响。
+        '.cm-line:has(> .cm-md-math-block)': {
+            lineHeight: '0',
+        },
+        '.cm-line:has(> .cm-md-math-block) > .cm-widgetBuffer': {
+            position: 'absolute',
+            width: '0',
+            height: '0',
         },
 };

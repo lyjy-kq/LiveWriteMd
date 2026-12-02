@@ -337,10 +337,29 @@ export const UI_CSS = `
 }
 
 /* live 模式：卡片栏挂在 #editor-pane 上（没有 #mindmap 画布）。
-   右侧让出正文自定义滚动条的宽度（14px），否则收起态只剩的那 4px
-   色条会被滚动条透明的轨道盖住，鼠标永远悬停不到、卡片展不开。 */
+   右侧正好让出自定义滚动条的 14px 宽度，**不留额外缝隙**：
+   收起态那 4px 色条因此贴着滚动条，看起来是从滚动条边缘长出来的
+   抽屉把手，而不是悬在正文旁边的一条浮空色块。
+   再把卡片贴滚动条的那两个角压平（见下面的圆角规则），
+   展开时就是一块从右边界滑出的面板，不再像一张漂浮的卡片。 */
 #editor-pane > .lwm-qcards {
-    right: 16px;
+    right: 14px;
+}
+
+/* live 模式的卡片贴住滚动条：右侧两角压平（与边界齐平），左侧保留圆角。
+   8px 与 canvasCss 里 .lwm-node / .lwm-qcard 的圆角保持一致。
+   导图 / 幻灯片没有这条滚动条，卡片仍是四角圆角，不受影响。 */
+#editor-pane > .lwm-qcards .lwm-qcard {
+    border-radius: 8px 0 0 8px;
+}
+
+/* 收起态只露左边 4px：左角也缩小到 4px，做成一个小把手。
+   否则 8px 圆角在 4px 宽的色条上会切出一个「(」形，看起来仍像浮空。
+   悬浮 / 选中 / 编辑 / 固定时恢复上面的完整圆角。 */
+#editor-pane
+    > .lwm-qcards
+    .lwm-qcard:not(:hover):not(.lwm-node-selected):not([data-editing='true']):not([data-pinned='true']) {
+    border-radius: 4px 0 0 4px;
 }
 
 /* PPT 模式：卡片栏挂在 .slides-stage-wrap 里（工具栏下方，坐标系不受

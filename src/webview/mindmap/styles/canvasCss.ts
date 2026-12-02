@@ -48,6 +48,13 @@ export const CANVAS_CSS = `
 }
 .lwm-canvas.lwm-panning {
     cursor: grabbing;
+    /* 平移手势期间禁止拖选文字：画布本身没有可编辑内容，选区一旦
+       被原生拖选逻辑接管，pointermove 的送达节奏会被打断，第一段
+       移动容易晚一拍、跨过阈值时一次性补上位移（画面像突然跳一下）。
+       放在 class 里而不是 preventDefault：不会影响点击画布时的焦点
+       归属，键盘快捷键仍能正常工作。 */
+    user-select: none;
+    -webkit-user-select: none;
 }
 .lwm-world {
     position: absolute;

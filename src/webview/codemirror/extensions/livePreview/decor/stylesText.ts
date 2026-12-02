@@ -254,11 +254,25 @@ export const TEXT_STYLES = {
         // 于是「聚焦一个行内元素时，本行和下一行的间距多了一丝」（实测 +1px）。
         // 设成 1 之后盒高只有自己的字号那么高，永远躲在正文撑起来的行盒里。
         // font-family / 内边距同理：等宽字体的 ascent/descent 也会顶高行盒。
-        '.cm-md-src-open, .cm-md-src-open *': {
+        // 表格格子本身排除在外：紧凑表格里缩放 span 会套在格子外面，
+        // line-height / padding 的归一化不能把格子的盒子也压扁。
+        '.cm-md-src-open, .cm-md-src-open *:not(.cm-md-tcell)': {
             lineHeight: '1',
             fontFamily: 'inherit',
             paddingTop: '0',
             paddingBottom: '0',
+        },
+        // 紧凑表格（`|**粗**|`）里，整格行内元素的 mark 区间和格子完全重合，
+        // 缩放 span 会反过来套在 `.cm-md-tcell` 外面。display:contents 让 span
+        // 自己不生成盒子，格子重新成为表格行的 flex item；span 上的
+        // font-size / letter-spacing 仍会继承进格子，宽度补偿照常生效。
+        '.cm-md-src-open:has(> .cm-md-tcell)': {
+            // !important：折行补偿可能给 span 写行内 display:inline-block / width，
+            // 那种情况下也必须让 span 不生成盒子，否则格子又会被套住。
+            display: 'contents !important',
+            // 行高跟着表格行走（格子在 DOM 里是它的子级，继承到的就是这个值），
+            // 不再写死 1.7；幻灯片 / 导图覆盖行高时也能对齐。
+            lineHeight: 'inherit',
         },
 
         // =================================================================

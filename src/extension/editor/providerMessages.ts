@@ -129,10 +129,11 @@ export async function handleWebviewMessage(
             const documentRelativePath = vscode.workspace
                 .asRelativePath(document.uri, false)
                 .replace(/\\/g, '/');
-            // Compute webview-accessible URI for document directory (for image loading)
-            const docDir = path.dirname(document.uri.fsPath);
+            // Compute webview-accessible URI for document directory (for image loading).
+            // 用 URI 相对路径而不是 Uri.file(fsPath)：远程工作区也能保留原 scheme，
+            // 和 localResourceRoots 里的根目录保持同一套 URI。
             const docDirWebviewUri = webviewPanel.webview
-                .asWebviewUri(vscode.Uri.file(docDir))
+                .asWebviewUri(vscode.Uri.joinPath(document.uri, '..'))
                 .toString();
             const outlineWidth = getSavedOutlinePanelWidth(provider.context);
             const searchHistory = getSavedSearchHistory(provider.context);

@@ -6,7 +6,12 @@
  * @module webview/mindmap/engine/pointer
  */
 
-import { AUTO_PAN_EDGE, AUTO_PAN_STEP, DRAG_THRESHOLD } from './canvasConstants.js';
+import {
+    AUTO_PAN_EDGE,
+    AUTO_PAN_STEP,
+    DRAG_THRESHOLD,
+    PAN_CLICK_SLOP,
+} from './canvasConstants.js';
 import { positionNode } from './mounting.js';
 import { scheduleWorldLayer } from './viewport.js';
 import type { DropCandidate } from './canvas.js';
@@ -370,8 +375,13 @@ export function handlePointerMove(c: MapCanvas, event: PointerEvent) : void {
     const dy = event.clientY - pointer.startY;
 
     if (pointer.kind === 'pan') {
-        if (!pointer.moved && Math.abs(dx) + Math.abs(dy) > 3) pointer.moved = true;
-        if (!pointer.moved) return;
+        // 平移从第一像素就跟手，**不要**等超过阈值再开始：
+        // 以前的写法是先 return，等位移超过 3px 才把累计位移一次性写进
+        // panX，用户看到的是「按下后画面纹丝不动 → 轻轻一动猛地滑一段」。
+        // moved 现在只负责「松手算点击还是拖动」，不再拦截移动。
+        if (!pointer.moved && Math.abs(dx) + Math.abs(dy) > PAN_CLICK_SLOP) {
+            pointer.moved = true;
+        }
         c.panX = pointer.panX + dx;
         c.panY = pointer.panY + dy;
         c.applyTransform();
@@ -760,7 +770,15 @@ export function handlePointerUp(c: MapCanvas, event: PointerEvent, fromWindow = 
         // 松手立刻退回非合成层：文字恢复次像素抗锯齿（见 scheduleWorldLayer）
         c.scheduleWorldLayer();
         c.pointer = null;
-        if (!pointer.moved) c.options.onCanvasClick();
+        if (!pointer.moved) {
+            // 纯点击（含 1~2px 的手抖）：把这次微小平移原样退回去，
+            // 避免「每点一次空白，画布就慢慢蹭偏」。恢复后再走点击回调。
+            c.panX = pointer.panX;
+            c.panY = pointer.panY;
+            c.applyTransform();
+            c.scheduleViewport();
+            c.options.onCanvasClick();
+        }
     } else if (pointer?.kind === 'marquee') {
         c.pointer = null;
         c.marqueeEl.style.display = 'none';

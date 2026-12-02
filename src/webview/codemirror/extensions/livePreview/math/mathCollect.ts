@@ -300,7 +300,7 @@ export function collectMathDecorations(
         const leadingSpace = lineText.length - lineText.trimStart().length;
         if (isInsideCode(line.from + leadingSpace)) continue;
 
-        // 同行块级公式：只有整行都由 $$ 包围时，才保留块级渲染（渲染成块级 widget，占 3 行高）。
+        // 同行块级公式：只有整行都由 $$ 包围时，才保留块级渲染（渲染成块级 widget，占 1~3 行）。
         const sameLineMatch = lineText.match(/^\s*\$\$\s*(.+?)\s*\$\$\s*$/);
         if (sameLineMatch) {
             // 块级语义：光标 / 选区落在这一行就整行显示源码（展开粒度 = 行，

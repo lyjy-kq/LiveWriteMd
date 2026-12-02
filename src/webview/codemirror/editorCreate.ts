@@ -40,7 +40,6 @@ import { searchMatchCount } from './extensions/searchMatchCount.js';
 import { searchPanelTheme, searchPanelKeymap, searchPanelPhrases } from './extensions/searchPanel.js';
 import { codeLanguages } from './codeLanguages.js';
 import type { CodeMirrorEditor } from './editor.js';
-import { withDocumentPath } from '../editing/documentClipboard.js';
 
 /**
  * 检测 VS Code 当前主题类型。
@@ -159,9 +158,10 @@ export function createEditorView(editor: CodeMirrorEditor, initialContent: strin
                 return false;
             },
             // Ctrl+C / Cmd+C copy support for Viewer Mode (editable: false)
-            // Table cell copy is handled by the global capture-phase handler in main.ts.
             // This handler covers non-table text copy in Viewer mode, where the browser's
             // native copy doesn't fire because contenteditable=false.
+            // 默认复制保持纯净：只写选中文字，不附加文件路径；
+            // 需要带文件地址时走浮动工具条里的「高级复制」。
             keydown(event: KeyboardEvent, view: EditorView) {
                 if ((event.ctrlKey || event.metaKey) && event.key === 'c' && !event.shiftKey) {
                     if (!view.state.facet(EditorView.editable)) {
@@ -169,7 +169,7 @@ export function createEditorView(editor: CodeMirrorEditor, initialContent: strin
                         if (from !== to) {
                             const selectedText = view.state.sliceDoc(from, to);
                             event.preventDefault();
-                            copyTextToClipboard(withDocumentPath(selectedText));
+                            copyTextToClipboard(selectedText);
                             return true;
                         }
                     }

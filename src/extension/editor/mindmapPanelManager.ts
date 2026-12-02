@@ -162,6 +162,10 @@ export class MindmapPanelManager implements vscode.Disposable {
                     content,
                     theme: getThemeType(),
                     documentUri: entry.uri.toString(),
+                    // 浮动工具条的「高级复制」需要：复制内容首行带相对路径
+                    documentRelativePath: vscode.workspace
+                        .asRelativePath(entry.uri, false)
+                        .replace(/\\/g, '/'),
                     allSettings: ConfigManager.getAllSettings(),
                 });
                 break;

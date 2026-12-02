@@ -39,6 +39,7 @@ import {
 } from './providerMessages.js';
 import { applyFullText } from './documentWriteback.js';
 import { getThemeType } from './themeType.js';
+import { getWebviewResourceRoots } from './webviewResourceRoots.js';
 
 // mindmapPanelManager 等历史调用方从本模块取 getThemeType，保持 re-export 不变
 export { getThemeType } from './themeType.js';
@@ -203,12 +204,12 @@ export class LiveWriteMdEditorProvider implements vscode.CustomTextEditorProvide
 
         webviewPanel.webview.options = {
             enableScripts: true,
-            localResourceRoots: [
-                // Extension dist folder (for scripts and styles)
-                vscode.Uri.joinPath(this.context.extensionUri, 'dist'),
-                // Document folder (for image loading) - DES-S-002
-                vscode.Uri.file(documentDir),
-            ],
+            // dist + 文档目录 + 父目录 + 工作区根：
+            // 只放开文档目录时，`../_assets` 图片会被 Webview 拦掉（见 helper 注释）。
+            localResourceRoots: getWebviewResourceRoots(
+                document.uri,
+                this.context.extensionUri
+            ),
         };
         Logger.info(
             `Webview options configured: enableScripts=true, documentDir=${documentDir}, extensionDist=${vscode.Uri.joinPath(this.context.extensionUri, 'dist').toString()}`
