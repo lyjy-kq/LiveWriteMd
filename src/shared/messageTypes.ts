@@ -80,6 +80,19 @@ export const MESSAGE_TYPES = {
      */
     SEARCH_HISTORY_CHANGE: 'searchHistoryChange',
 
+    /**
+     * 阅读位置变更消息类型。
+     * Webview 滚动正文后发送给扩展侧，按项目写入 workspaceState。
+     */
+    READING_POSITION_CHANGE: 'readingPositionChange',
+
+    /**
+     * 视图状态变更消息类型。
+     * Webview 的标题折叠 / 代码块折叠 / 导图展开状态变化后发送给扩展侧，
+     * 按项目写入 workspaceState。
+     */
+    VIEW_STATE_CHANGE: 'viewStateChange',
+
     // ========================================================================
     // Extension -> Webview 扩展消息类型
     // ========================================================================
@@ -151,6 +164,9 @@ export const MESSAGE_TYPES = {
 
     /** 在独立全屏窗口放映当前幻灯片（Webview -> 扩展）。 */
     SLIDES_FULLSCREEN: 'slidesFullscreen',
+
+    /** 导出当前幻灯片为逐页 16:9 PDF（Webview -> 扩展）。 */
+    SLIDES_EXPORT_PDF: 'slidesExportPdf',
 
     // ========================================================================
     // 图片保存消息类型

@@ -43,6 +43,7 @@ import { sendLog } from '../host/logForward.js';
 import { beginSpan, endSpan } from '../perf/perfProbe.js';
 import type { EditorMode, ThemeType } from '../../shared/types.js';
 import { ensureSlidesCss } from './slidesStyles.js';
+import { fitEndPattern, readEndPattern, type EndPattern } from './slidesEndPattern.js';
 import {
     bodyFontSize,
     findLogicalSlideByLine,
@@ -51,11 +52,14 @@ import {
     parseDeck,
     plainHeading,
     setSlideBodyFontPx,
+    setSlideTypographyMode,
     titleFontSize,
     type Deck,
+    type LayoutKind,
     type LogicalSlide,
     type SlideBlock,
     type SlidePage,
+    type SlidesTypography,
 } from './slidesModel.js';
 import {
     BLOCK_GAP,
@@ -64,8 +68,26 @@ import {
     CONTENT_W,
     isSlideMeasured,
     paginateDeck,
+    previewLayoutResolution,
     type MeasureResult,
 } from './slidesPaginate.js';
+import {
+    findPageIndexByLine,
+    firstSourceLine,
+    chapterIndexForPage,
+    noteTextForPage,
+    notesForPage,
+    pageBreadcrumbs,
+    pageSnippet,
+} from './slidesNavigation.js';
+import {
+    breakBeforePage,
+    formatSourceRange,
+    setSlideLayout,
+    setSlideNote,
+    type SlideCommandResult,
+} from './slidesCommands.js';
+import { slidesAudienceText } from '../../shared/slidesAudience.js';
 
 /** 嵌套节点每深一级的视觉缩进：源码已去缩进，用内边距补回层级。 */
 const NODE_INDENT_PX = 20;
@@ -78,11 +100,16 @@ export type SlidesDeckTheme = 'paper' | 'ink' | 'indigo';
 export type SlidesHeadingSetting = 'auto' | 1 | 2 | 3;
 /** 页面四周的装饰：无 / 内嵌发丝线 / 四角标记。 */
 export type SlidesFrameSetting = 'none' | 'rule' | 'corners';
+/** 内容页顶部的标题面包屑，独立于正文和续页标题。 */
+export type SlidesHeaderSetting = 'breadcrumb' | 'none';
 
 export interface SlidesRuntimeSettings {
     theme: SlidesThemeSetting;
     headingLevel: SlidesHeadingSetting;
     frame: SlidesFrameSetting;
+    typography: SlidesTypography;
+    header: SlidesHeaderSetting;
+    endPattern: EndPattern;
 }
 
 /**
@@ -155,6 +182,10 @@ export interface SlidesAppOptions {
     onActiveLineChange?: (line0: number | null) => void;
     /** Webview 无权全屏时，将当前文档快照交给扩展宿主放映。 */
     onOpenPresentation?: (content: string, startLine: number | null, fontSize: number) => void;
+    /** 把清理过作者信息的演示快照交给扩展导出逐页 PDF。 */
+    onExportPdf?: (content: string) => void;
+    /** 从只读片段 / 选中页回到文本模式并定位源行。 */
+    onRevealSource?: (line0: number) => void;
     /** 独立放映窗口提供这个回调，页面进入只读放映态。 */
     onExitPresentation?: () => void;
     /** 独立窗口没有主编辑器，从快照读取正文基准字号。 */
@@ -187,9 +218,37 @@ const DECK_LABEL: Record<SlidesDeckTheme, string> = {
     ink: '墨',
     indigo: '靛',
 };
+const LAYOUT_LABEL: Record<LayoutKind, string> = {
+    cover: '封面',
+    section: '章节',
+    content: '正文',
+    'two-column': '图文双栏',
+    media: '媒体',
+    quote: '引用',
+    code: '代码',
+    statement: '金句',
+    fact: '大数字',
+    'image-split': '半幅图',
+    'list-columns': '列表分栏',
+    end: '结束',
+};
+const LAYOUT_ORDER: readonly (LayoutKind | 'auto')[] = [
+    'auto',
+    'content',
+    'statement',
+    'fact',
+    'image-split',
+    'list-columns',
+    'two-column',
+    'section',
+    'end',
+];
 
 const PAGE_W = 1280;
 const PAGE_H = 720;
+
+/** 图片自适应宽度的档位：从大到小试，第一档放得下就用它。 */
+const IMAGE_WIDTH_STEPS: readonly number[] = [100, 75, 50, 25];
 
 /** 读取设置面板里的幻灯片选项。 */
 export function readSlidesSettings(): SlidesRuntimeSettings {
@@ -216,7 +275,16 @@ export function readSlidesSettings(): SlidesRuntimeSettings {
     ).includes(rawFrame as SlidesFrameSetting)
         ? (rawFrame as SlidesFrameSetting)
         : 'none';
-    return { theme, headingLevel, frame };
+    const typography: SlidesTypography =
+        settingsState.getString('slidesTypography') === 'projection'
+            ? 'projection'
+            : 'editor';
+    const header: SlidesHeaderSetting =
+        settingsState.getString('slidesRunningHeader') === 'none'
+            ? 'none'
+            : 'breadcrumb';
+    const endPattern = readEndPattern(settingsState.getString('slidesEndPattern'));
+    return { theme, headingLevel, frame, typography, header, endPattern };
 }
 
 /** 待测量的块；只记「测什么」，等真正测量时再建 mini-CM。 */
@@ -338,14 +406,20 @@ export class SlidesApp {
     private readonly options: SlidesAppOptions;
 
     private readonly toolbar: HTMLElement;
-    private readonly pageInfoEl: HTMLElement;
+    private readonly pageInfoEl: HTMLInputElement;
+    private readonly pageTotalEl: HTMLElement;
     private readonly layoutEl: HTMLElement;
+    private readonly layoutButton: HTMLElement;
+    private readonly layoutPopover: HTMLElement;
     private readonly themeButton: HTMLElement;
     /** 主题下拉菜单（点按钮展开，选完收起）。 */
     private readonly themePopover: HTMLElement;
     /** 边框装饰按钮 / 下拉（和主题并排，同样点开选）。 */
     private readonly frameButton: HTMLElement;
     private readonly framePopover: HTMLElement;
+    private readonly typographyButton: HTMLElement;
+    private readonly typographyPopover: HTMLElement;
+    private readonly checkButton: HTMLElement;
     private readonly fullscreenButton: HTMLElement;
     private readonly statusEl: HTMLElement;
     private readonly stageWrap: HTMLElement;
@@ -354,6 +428,11 @@ export class SlidesApp {
     private readonly measureHost: HTMLElement;
 
     private fullText = '';
+    /** fullText 的按行缓存（判断代码块围栏行时用，避免每块都 split 全文）。 */
+    private fullTextLinesCache: { text: string; lines: string[] } = {
+        text: '',
+        lines: [],
+    };
     private title = '';
     private deck: Deck | null = null;
     private pages: SlidePage[] = [];
@@ -363,6 +442,9 @@ export class SlidesApp {
         theme: 'auto',
         headingLevel: 'auto',
         frame: 'none',
+        typography: 'editor',
+        header: 'breadcrumb',
+        endPattern: 'auto',
     };
     private editorTheme: ThemeType = 'dark';
     private effectiveTheme: SlidesDeckTheme = 'ink';
@@ -377,6 +459,8 @@ export class SlidesApp {
     private presenting = false;
     /** requestFullscreen 被沙箱拒绝时改用 CSS 铺满的兜底放映。 */
     private fallbackPresenting = false;
+    /** 放映时按 B 黑屏，避免把作者界面留在投影上。 */
+    private blackout = false;
 
     /**
      * 一次滚轮手势是否已经翻过页。
@@ -445,6 +529,24 @@ export class SlidesApp {
      * 全文（见 createBlockDisplay）。
      */
     private stageMenuEl: HTMLDivElement | null = null;
+
+    /** 临时总览。关闭后释放静态摘要 DOM。 */
+    private overviewEl: HTMLElement | null = null;
+    private overviewQuery = '';
+    private overviewReturnFocus: HTMLElement | null = null;
+    /** 版式菜单里尚未写回文档的候选。 */
+    private pendingLayout: LayoutKind | 'auto' | null = null;
+    private pendingLayoutSummary = '';
+    /** 排练条：讲稿、下一页与计时。 */
+    private rehearsalEl: HTMLElement | null = null;
+    private rehearsalStartedAt = 0;
+    private rehearsalPausedAt = 0;
+    private rehearsalPausedMs = 0;
+    private rehearsalTimer: number | null = null;
+    private rehearsalEditing = false;
+    private rehearsalReturnFocus: HTMLElement | null = null;
+    /** 打印要一次性保留所有页，期间暂停 LRU 回收。 */
+    private preparingPrint = false;
 
     /** 高度缓存：key = 块 id + 字号。源码改过 id 就变，自动失效。 */
     private readonly heightCache = new Map<string, number>();
@@ -531,6 +633,17 @@ export class SlidesApp {
     private readyPromise: Promise<void> = Promise.resolve();
 
     private readonly resizeObserver: ResizeObserver;
+    /** 仅观察当前末页的内容块，异步图表、折叠与字体变化后重新计算留白。 */
+    private readonly patternObserver = new ResizeObserver(() => {
+        const root = this.currentPageEl;
+        if (root?.isConnected) {
+            fitEndPattern(
+                root,
+                this.settings.endPattern,
+                Number(root.dataset.chapterIndex) || 0
+            );
+        }
+    });
     private readonly onInteractionBound: () => void;
     private readonly onKeyDownBound: (event: KeyboardEvent) => void;
     private readonly onToolbarClickBound: (event: MouseEvent) => void;
@@ -553,9 +666,20 @@ export class SlidesApp {
         this.toolbar.className = 'slides-toolbar';
         this.toolbar.innerHTML = `
             <button type="button" data-action="prev" title="上一页（← / PageUp / 滚轮上滑）">‹ 上一页</button>
-            <span class="slides-pageinfo">– / –</span>
+            <span class="slides-page-control">
+                <input class="slides-pageinfo" type="text" inputmode="numeric" value="1"
+                    aria-label="跳到幻灯片页码" title="输入页码后按 Enter">
+                <span class="slides-page-total">/ –</span>
+            </span>
             <button type="button" data-action="next" title="下一页（→ / PageDown / 空格 / 滚轮下滑）">下一页 ›</button>
+            <button type="button" data-action="overview" title="查看全部页面与内容摘要（O）">总览</button>
             <span class="slides-layout"></span>
+            <span class="slides-menu slides-layout-menu">
+                <button type="button" data-action="layout" aria-haspopup="true" aria-expanded="false"
+                    title="预览并修改当前逻辑页的版式">版式 ▾</button>
+                <div class="slides-theme-popover slides-layout-popover" hidden role="menu"></div>
+            </span>
+            <button type="button" data-action="check" title="跳到下一页需要注意的内容">检查</button>
             <span class="slides-spacer"></span>
             <span class="slides-status"></span>
             <span class="slides-menu">
@@ -572,12 +696,24 @@ export class SlidesApp {
                     <button type="button" data-frame="rule" role="menuitemradio">细线框</button>
                     <button type="button" data-frame="corners" role="menuitemradio">四角标记</button>
                 </div>
+                <button type="button" data-action="typography" aria-haspopup="true" aria-expanded="false"
+                    title="选择跟随编辑器或投影字号">字号：跟随编辑器</button>
+                <div class="slides-theme-popover slides-type-popover" hidden role="menu">
+                    <button type="button" data-typography="editor" role="menuitemradio">跟随编辑器</button>
+                    <button type="button" data-typography="projection" role="menuitemradio">投影大字号</button>
+                </div>
             </span>
-            <button type="button" data-action="fullscreen" title="全屏放映（Esc 退出）">全屏</button>
+            <button type="button" data-action="rehearsal" title="显示讲稿、下一页与计时（R）">排练</button>
+            <button type="button" data-action="fullscreen" title="从当前页开始放映（F5）">放映</button>
+            <button type="button" data-action="fullscreen-start" title="从第一页开始放映">从头</button>
+            <button type="button" data-action="export-pdf" title="导出逐页 16:9 PDF">导出 PDF</button>
             <button type="button" data-action="rebuild" title="重新测量与分页">重排</button>
         `;
         this.pageInfoEl = this.toolbar.querySelector(
             '.slides-pageinfo'
+        ) as HTMLInputElement;
+        this.pageTotalEl = this.toolbar.querySelector(
+            '.slides-page-total'
         ) as HTMLElement;
         this.layoutEl = this.toolbar.querySelector(
             '.slides-layout'
@@ -596,6 +732,21 @@ export class SlidesApp {
         ) as HTMLElement;
         this.framePopover = this.toolbar.querySelector(
             '.slides-frame-popover'
+        ) as HTMLElement;
+        this.layoutButton = this.toolbar.querySelector(
+            '[data-action="layout"]'
+        ) as HTMLElement;
+        this.layoutPopover = this.toolbar.querySelector(
+            '.slides-layout-popover'
+        ) as HTMLElement;
+        this.typographyButton = this.toolbar.querySelector(
+            '[data-action="typography"]'
+        ) as HTMLElement;
+        this.typographyPopover = this.toolbar.querySelector(
+            '.slides-type-popover'
+        ) as HTMLElement;
+        this.checkButton = this.toolbar.querySelector(
+            '[data-action="check"]'
         ) as HTMLElement;
         this.fullscreenButton = this.toolbar.querySelector(
             '[data-action="fullscreen"]'
@@ -620,6 +771,14 @@ export class SlidesApp {
         host.append(this.toolbar, this.stageWrap, this.measureHost);
 
         this.settings = readSlidesSettings();
+        this.host.classList.toggle(
+            'slides-projection-type',
+            this.settings.typography === 'projection'
+        );
+        this.host.classList.toggle(
+            'slides-hide-running-head',
+            this.settings.header === 'none'
+        );
         this.fontSignature = this.computeFontSignature();
         this.effectiveTheme = this.resolveDeckTheme();
 
@@ -650,6 +809,22 @@ export class SlidesApp {
             this.lastInteraction = performance.now();
         };
         this.toolbar.addEventListener('click', this.onToolbarClickBound);
+        this.pageInfoEl.addEventListener('focus', () => {
+            this.pageInfoEl.select();
+        });
+        this.pageInfoEl.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                this.jumpToInputPage();
+            } else if (event.key === 'Escape') {
+                event.preventDefault();
+                this.pageInfoEl.value = String(this.pageIndex + 1);
+                this.pageInfoEl.blur();
+            }
+        });
+        this.pageInfoEl.addEventListener('change', () => {
+            this.jumpToInputPage();
+        });
         // 滚轮翻页必须非 passive（要 preventDefault 掉浏览器的惯性滚动）
         this.stageWrap.addEventListener('wheel', this.onWheelBound, {
             passive: false,
@@ -826,6 +1001,10 @@ export class SlidesApp {
             if (this.presenting) void this.exitPresenting();
             this.toggleThemeMenu(false);
             this.toggleFrameMenu(false);
+            this.toggleLayoutMenu(false);
+            this.toggleTypographyMenu(false);
+            this.closeOverview();
+            this.closeRehearsal();
             // 舞台右键菜单是 body 上的浮层：离开模式时要一起收掉
             this.closeStageMenu();
             // 手势锁是「本次会话」的状态，离开模式必须清掉，
@@ -905,13 +1084,31 @@ export class SlidesApp {
         setSlideBodyFontPx(nextLiveFontPx);
         const structural =
             next.headingLevel !== this.settings.headingLevel ||
+            next.typography !== this.settings.typography ||
             nextFontSignature !== this.fontSignature ||
             liveFontChanged;
         // 边框装饰只改页面类名，不用重新测量；但缓存页要重建
         const frameChanged = next.frame !== this.settings.frame;
+        const patternChanged = next.endPattern !== this.settings.endPattern;
 
         this.settings = next;
+        if (patternChanged) {
+            // 切换预设不改正文，也不需要重分页。缓存页在切回时重新适配。
+            for (const entry of this.pageEls.values()) {
+                entry.el.querySelector('.slide-end-pattern')?.remove();
+            }
+            this.watchEndPattern();
+        }
         this.fontSignature = nextFontSignature;
+        setSlideTypographyMode(next.typography);
+        this.host.classList.toggle(
+            'slides-projection-type',
+            next.typography === 'projection'
+        );
+        this.host.classList.toggle(
+            'slides-hide-running-head',
+            next.header === 'none'
+        );
         const themeChanged = this.resolveDeckTheme() !== this.effectiveTheme;
         if (themeChanged) this.effectiveTheme = this.resolveDeckTheme();
         this.updateChrome();
@@ -941,8 +1138,7 @@ export class SlidesApp {
     getCurrentLine0(): number | null {
         const page = this.pages[this.pageIndex];
         if (!page) return null;
-        if (page.titleBlock) return page.titleBlock.fromLine;
-        return page.blocks[0]?.fromLine ?? null;
+        return firstSourceLine(page);
     }
 
     /**
@@ -995,15 +1191,12 @@ export class SlidesApp {
     /** 当前行（0-based）所在页；用于大纲点击。 */
     goToLine(line0: number): boolean {
         if (!this.deck || this.pages.length === 0) return false;
-        // 卡片行（已从幻灯片里掩码掉）不属于任何逻辑页：落到上方最近一页，
-        // 别让「光标在卡片里进入 PPT / 点卡内标题」回到第 0 页。
-        const logicalIndex =
-            findLogicalSlideByLine(this.deck, line0) ??
-            findNearestLogicalSlideByLine(this.deck, line0);
-        if (logicalIndex === null) return false;
-        const index = this.findPageIndex(logicalIndex);
+        // 用页面真实源区间定位：同一逻辑页自动续成三页时，第 3 页的行
+        // 必须直接命中第 3 页，而不是标题所在的首页。
+        const index = findPageIndexByLine(this.pages, line0);
         if (index < 0) return false;
         this.pageIndex = index;
+        const logicalIndex = this.pages[index].logicalIndex;
         if (this.active) {
             this.renderPage();
             // 和翻页同一条两段式：先画估算页，测量放后台；测完只安排
@@ -1161,6 +1354,8 @@ export class SlidesApp {
             this.onStageContextMenuBound
         );
         this.closeStageMenu();
+        this.closeOverview();
+        this.closeRehearsal();
         for (const type of INTERACTION_EVENTS) {
             document.removeEventListener(type, this.onInteractionBound);
         }
@@ -1191,6 +1386,109 @@ export class SlidesApp {
         this.measurePendingCache = -1;
         this.pageLabels = new Map();
         this.fullText = '';
+    }
+
+    /**
+     * 为逐页 PDF 准备所有物理页。
+     *
+     * 这是唯一允许全篇测量的入口：用户主动导出时等待所有页稳定，随后
+     * 逐页同步填充静态舞台。浏览器打印前会移除工具栏与编辑交互。
+     */
+    async preparePrintOutput(): Promise<void> {
+        this.preparingPrint = true;
+        try {
+            this.syncLiveBodyFont();
+            const token = ++this.rebuildToken;
+            const deck = parseDeck(this.fullText, this.settings.headingLevel);
+            const all = new Set(deck.logical.map((slide) => slide.index));
+            const measured = await this.measureDeck(deck, token, all);
+            if (token !== this.rebuildToken) return;
+            this.deck = deck;
+            this.setMeasureResult(measured);
+            this.pages = paginateDeck(deck, measured);
+            this.paginationVersion += 1;
+            this.pageIndex = 0;
+            this.destroyRendered();
+
+            for (let index = 0; index < this.pages.length; index += 1) {
+                const record = this.ensurePageElement(index);
+                this.fillRecordNow(record);
+                record.el.style.visibility = 'visible';
+                this.currentPageEl = record.el;
+                this.fitPageElement(record.el);
+                this.checkOverflow(record.el);
+                record.dirtyFit = false;
+            }
+            await document.fonts?.ready;
+
+            // 图片 / Mermaid 可能晚于字体完成。给资源一个明确的等待窗口，
+            // 超时也继续打印：打印稿上会保留可定位的占位，而不是无限挂起。
+            const images = Array.from(
+                this.stage.querySelectorAll<HTMLImageElement>('img')
+            );
+            await Promise.all(
+                images.map(
+                    (img) =>
+                        img.complete
+                            ? Promise.resolve()
+                            : new Promise<void>((resolve) => {
+                                  const done = (): void => resolve();
+                                  const timer = window.setTimeout(done, 3000);
+                                  img.addEventListener(
+                                      'load',
+                                      () => {
+                                          window.clearTimeout(timer);
+                                          done();
+                                      },
+                                      { once: true }
+                                  );
+                                  img.addEventListener(
+                                      'error',
+                                      () => {
+                                          window.clearTimeout(timer);
+                                          done();
+                                      },
+                                      { once: true }
+                                  );
+                              })
+                )
+            );
+            // 再校准一轮：图片解码后高度会变，页内缩放和溢出标记以此为准。
+            for (const child of Array.from(this.stage.children)) {
+                if (child instanceof HTMLElement) {
+                    this.fitPageElement(child);
+                    this.checkOverflow(child);
+                }
+            }
+            document.documentElement.dataset.printPages = String(
+                this.pages.length
+            );
+        } finally {
+            this.preparingPrint = false;
+        }
+    }
+
+    /** 导出专用同步填充；不排队，避免打印页面只拿到空骨架。 */
+    private fillRecordNow(record: PageRecord): void {
+        while (record.pending && record.pending.length > 0) {
+            const spec = record.pending.shift();
+            if (!spec) break;
+            const { wrap, display } = this.createBlockDisplay(
+                spec.block,
+                spec.font,
+                spec.extraClass ?? '',
+                spec.width
+            );
+            if (spec.fit && spec.fit < 1) {
+                wrap.style.zoom = String(spec.fit);
+                wrap.dataset.fit = String(spec.fit);
+            }
+            this.attachEdit(wrap, display, spec.block);
+            record.entries.push({ wrap, display });
+            spec.parent.appendChild(wrap);
+            this.bindImageReflow(record.el);
+        }
+        record.pending = null;
     }
 
     // =================================================================
@@ -1265,6 +1563,7 @@ export class SlidesApp {
      */
     private syncLiveBodyFont(): void {
         this.liveBodyFontPx = this.readLiveBodyFontPx();
+        setSlideTypographyMode(this.settings.typography);
         setSlideBodyFontPx(this.liveBodyFontPx);
     }
 
@@ -1311,17 +1610,7 @@ export class SlidesApp {
             this.pageLabelSignature = '';
 
             if (anchorLine !== null) {
-                const index = pages.findIndex(
-                    (page) =>
-                        page.blocks.some(
-                            (block) =>
-                                anchorLine >= block.fromLine &&
-                                anchorLine <= block.toLine
-                        ) ||
-                        (page.titleBlock &&
-                            anchorLine >= page.titleBlock.fromLine &&
-                            anchorLine <= page.titleBlock.toLine)
-                );
+                const index = findPageIndexByLine(pages, anchorLine);
                 if (index >= 0) this.pageIndex = index;
             } else if (previousLogical !== undefined) {
                 // 外部更新后尽量停在原来的逻辑页
@@ -1964,6 +2253,7 @@ export class SlidesApp {
         if (!deck) return;
         const span = beginSpan('slides.repaginate');
         const previous = this.pages[this.pageIndex];
+        const previousLine = firstSourceLine(previous);
         const paginateStart = performance.now();
         const paginateSpan = beginSpan('slides.paginate');
         const pages = paginateDeck(deck, this.lastMeasure);
@@ -1980,9 +2270,11 @@ export class SlidesApp {
             const fallback =
                 exact >= 0
                     ? exact
-                    : pages.findIndex(
-                          (page) => page.logicalIndex === previous.logicalIndex
-                      );
+                    : previousLine !== null
+                      ? findPageIndexByLine(pages, previousLine)
+                      : pages.findIndex(
+                            (page) => page.logicalIndex === previous.logicalIndex
+                        );
             if (fallback >= 0) this.pageIndex = fallback;
         }
         this.pageIndex = Math.max(
@@ -1996,7 +2288,7 @@ export class SlidesApp {
         // 页码可能整体后移：先清理缓存里已经不存在的页、对齐页脚，
         // 再通知大纲刷新标注，最后决定要不要重画当前页
         this.prunePageCache();
-        this.syncPageFooters();
+        this.syncPageMargins();
         this.publishPages();
         if (
             !previous ||
@@ -2115,11 +2407,18 @@ export class SlidesApp {
             headingNumber: block.headingNumber ?? null,
             listNumbers: block.listNumbers,
             sentinel: true,
+            codeFoldSourceLineOffset: this.codeFoldOffsetFor(block),
             theme: this.effectiveTheme === 'ink' ? 'dark' : 'light',
             codeLanguages: this.options.codeLanguages,
             // 表格边缘 + 按钮在显示态直接改源码；幻灯片里也要接出去，
             // 否则下一次 setDocument 会把它覆盖掉。
-            onDisplayChange: (text) => this.commitBlock(block, text),
+            onDisplayChange: (text) => {
+                // 放映态所有控件只读：复选框、表格边缘、图片宽度按钮
+                // 都不能在观众画面里改文档。
+                if (!this.presenting && !this.options.onExitPresentation) {
+                    this.commitBlock(block, text);
+                }
+            },
         });
         display.container.classList.add('slide-block-cm');
         wrap.appendChild(display.container);
@@ -2128,6 +2427,30 @@ export class SlidesApp {
             this.scheduleTableMeasure(display);
         }
         return { wrap, display };
+    }
+
+    /**
+     * 代码块折叠的源行偏移。
+     *
+     * 只有「块源码的首行就是源文档里的围栏行」才启用：幻灯片超高代码块
+     * 会被切成多页片段，后续片段的 fromLine 落在内容行上，硬套会把折叠
+     * 记到错误的源行。分页片段保持完整展示，不参与折叠。
+     *
+     * @param block - 当前渲染的幻灯片块
+     * @returns 源行偏移；不参与折叠时返回 undefined
+     */
+    private codeFoldOffsetFor(block: SlideBlock): number | undefined {
+        if (block.kind !== 'code') return undefined;
+        if (this.fullTextLinesCache.text !== this.fullText) {
+            this.fullTextLinesCache = {
+                text: this.fullText,
+                lines: this.fullText.split('\n'),
+            };
+        }
+        const firstLine = this.fullTextLinesCache.lines[block.fromLine] ?? '';
+        return /^\s*(`{3,}|~{3,})/.test(firstLine)
+            ? block.fromLine
+            : undefined;
     }
 
     /**
@@ -2177,7 +2500,7 @@ export class SlidesApp {
      * @param event - contextmenu 事件
      */
     private onStageContextMenu(event: MouseEvent): void {
-        if (!this.active || this.rebuilding) return;
+        if (!this.active || this.rebuilding || this.presenting) return;
         const target = event.target instanceof Element ? event.target : null;
         if (!target) return;
 
@@ -2387,6 +2710,7 @@ export class SlidesApp {
 
     /** 销毁所有已渲染页面（离开模式 / 重建文档 / 换主题时用）。 */
     private destroyRendered(): void {
+        this.patternObserver.disconnect();
         // 菜单指向的显示实例马上要被销毁：先收掉，别让按钮点在一个
         // 已经 destroy 的 EditorView 上
         this.closeStageMenu();
@@ -2447,7 +2771,7 @@ export class SlidesApp {
     private pageTitle(page: SlidePage): string {
         if (page.layout === 'cover') return this.deck?.meta.title || '封面';
         const slide = this.deck?.logical[page.logicalIndex];
-        const text = plainHeading(slide?.heading) || '正文';
+        const text = slide?.heading?.headingLabel || plainHeading(slide?.heading) || '正文';
         return page.continued ? `${text}（续）` : text;
     }
 
@@ -2502,7 +2826,7 @@ export class SlidesApp {
         this.showPageElement(record);
         // 后台补测可能让页码整体后移，缓存页的页脚跟着更新
         if (this.footerPaginationVersion !== this.paginationVersion) {
-            this.syncPageFooters();
+            this.syncPageMargins();
             this.footerPaginationVersion = this.paginationVersion;
         }
         this.updateChrome();
@@ -2522,6 +2846,7 @@ export class SlidesApp {
         return [
             page.logicalIndex,
             page.segmentIndex,
+            page.continued,
             page.titleBlock?.id ?? '',
             page.blocks.map((block) => block.id).join('|'),
             page.layout,
@@ -2558,6 +2883,7 @@ export class SlidesApp {
      * 重新走骨架 + 逐块填充，不会再出现整页同步长任务。
      */
     private evictPagesIfNeeded(): void {
+        if (this.preparingPrint) return;
         if (this.pageEls.size <= MAX_CACHED_PAGES) return;
         for (const [key, record] of Array.from(this.pageEls.entries())) {
             if (this.pageEls.size <= MAX_CACHED_PAGES) break;
@@ -2612,12 +2938,16 @@ export class SlidesApp {
                 this.renderContent(el, page, pending);
             }
 
-            // 封面 / 章节页 / 结束页不放页码：它们不是内容页，页码反而打断情绪
-            const hideFooter =
+            // 页眉与页脚共用内容页范围，封面、章节和结束页保留整块留白。
+            const hideMargins =
                 page.layout === 'cover' ||
                 page.layout === 'section' ||
                 page.layout === 'end';
-            if (!hideFooter) {
+            if (!hideMargins) {
+                const header = document.createElement('div');
+                header.className = 'slide-running-head';
+                el.prepend(header);
+                this.updatePageHeading(el, page);
                 const footer = document.createElement('div');
                 footer.className = 'slide-footer';
                 footer.innerHTML =
@@ -2627,6 +2957,7 @@ export class SlidesApp {
             }
         }
 
+        this.markSectionEnd(el, index);
         this.stage.appendChild(el);
         // 图片解码是异步的：先把 load 回调挂上（只挂监听，不做布局）。
         this.bindImageReflow(el);
@@ -2651,6 +2982,7 @@ export class SlidesApp {
             }
             el.style.visibility = 'visible';
             this.currentPageEl = el;
+            this.watchEndPattern();
         }
         // 正文还没填完：优先把它排到填充队列最前面，填完再统一自适应。
         // 页面骨架（标题 / 栏容器）已经可见，翻页本身不再等整页的 CM。
@@ -2758,6 +3090,9 @@ export class SlidesApp {
             this.attachEdit(wrap, display, spec.block);
             record.entries.push({ wrap, display });
             spec.parent.appendChild(wrap);
+            // 图片是逐块建出来的，页面骨架阶段还看不到 img：每填一块就
+            // 补绑一次 load 回调，图片解码完才能重新量高度 / 挑宽度档位。
+            this.bindImageReflow(record.el);
             endSpan(span);
             const blockMs = performance.now() - blockStart;
             this.stats.lastFillBlockMs = blockMs;
@@ -2793,6 +3128,7 @@ export class SlidesApp {
         const span = beginSpan('slides.finishFill');
         this.fitPageElement(record.el);
         this.checkOverflow(record.el);
+        this.watchEndPattern();
         endSpan(span);
         record.dirtyFit = false;
         if (this.flipStartedAt !== null) {
@@ -2803,8 +3139,64 @@ export class SlidesApp {
         }
     }
 
-    /** 页码可能在后台补测后整体后移：把缓存页的页脚数字对齐到最新分页。 */
-    private syncPageFooters(): void {
+    /** 编辑父标题后，续页正文可继续复用。只刷新标题文字，避免重建整页编辑器。 */
+    private updatePageHeading(root: HTMLElement, page: SlidePage): void {
+        const header = root.querySelector<HTMLElement>('.slide-running-head');
+        if (!header || !this.deck) return;
+        const labels = pageBreadcrumbs(this.deck, page, this.title);
+        const continued = root.querySelector<HTMLElement>('.slide-cont-label');
+        if (continued) {
+            // 续页标题紧接在路径下方。末级与它相同时只显示上级路径，
+            // 若页首已经进入更深一层小节，则保留完整面包屑。
+            const text = this.pageTitle(page).replace(/（续）$/, '');
+            if (continued.textContent !== text) continued.textContent = text;
+            if (labels.length > 1 && labels[labels.length - 1] === text) labels.pop();
+        }
+        const path = labels.join(' › ');
+        if (header.getAttribute('aria-label') !== path) {
+            header.setAttribute('aria-label', path);
+            header.replaceChildren(...labels.map((label) => {
+                const crumb = document.createElement('span');
+                crumb.textContent = label;
+                return crumb;
+            }));
+        }
+    }
+
+    /** 同一标题只装饰最后一张物理页，手动断页和自动续页都沿用逻辑页归属。 */
+    private markSectionEnd(root: HTMLElement, index: number): void {
+        const page = this.pages[index];
+        const last = page.blocks.length > 0 &&
+            page.logicalIndex !== this.pages[index + 1]?.logicalIndex &&
+            page.layout !== 'statement' && page.layout !== 'fact';
+        const chapterIndex = this.deck
+            ? chapterIndexForPage(this.deck, page)
+            : 0;
+        if (root.dataset.chapterIndex !== String(chapterIndex)) {
+            root.dataset.chapterIndex = String(chapterIndex);
+            if (root === this.currentPageEl) {
+                root.querySelector('.slide-end-pattern')?.remove();
+            }
+        }
+        if (last === root.hasAttribute('data-section-end')) return;
+        root.toggleAttribute('data-section-end', last);
+        if (!last) root.querySelector('.slide-end-pattern')?.remove();
+        if (root === this.currentPageEl) this.watchEndPattern();
+    }
+
+    private watchEndPattern(): void {
+        this.patternObserver.disconnect();
+        const root = this.currentPageEl;
+        if (!root?.hasAttribute('data-section-end') || this.settings.endPattern === 'none' ||
+            this.preparingPrint || this.recordForEl(root)?.pending) return;
+        // 初次回调在绘制前执行，预加载页无需提前读取几何尺寸。
+        for (const block of root.querySelectorAll('.slide-header, .slide-block')) {
+            this.patternObserver.observe(block);
+        }
+    }
+
+    /** 后台补测会改变页首和页码，父标题修改也可能命中原来的缓存页。 */
+    private syncPageMargins(): void {
         if (this.pages.length === 0) return;
         const indexByKey = new Map<string, number>();
         this.pages.forEach((page, index) =>
@@ -2813,6 +3205,10 @@ export class SlidesApp {
         for (const [key, entry] of this.pageEls) {
             const index = indexByKey.get(key);
             if (index === undefined) continue;
+            this.updatePageHeading(entry.el, this.pages[index]);
+            this.markSectionEnd(entry.el, index);
+            const title = entry.el.querySelector<HTMLElement>('.slide-footer-title');
+            if (title && title.textContent !== this.deckTitle()) title.textContent = this.deckTitle();
             const no = entry.el.querySelector<HTMLElement>('.slide-page-no');
             if (no) no.textContent = `${index + 1} / ${this.pages.length}`;
         }
@@ -2969,6 +3365,9 @@ export class SlidesApp {
      */
     private bindImageReflow(root: HTMLElement): void {
         for (const img of Array.from(root.querySelectorAll('img'))) {
+            // 逐块填充会反复扫到同一页的图片：每张图只挂一次监听
+            if (img.dataset.lwmImageReflow === '1') continue;
+            img.dataset.lwmImageReflow = '1';
             if (img.complete) continue;
             img.addEventListener(
                 'load',
@@ -2978,9 +3377,16 @@ export class SlidesApp {
                     if (record) record.dirtyFit = true;
                     // 不在当前页就先不量：等翻回来时 showPageElement 统一校准
                     if (this.currentPageEl !== root) return;
-                    this.fitPageElement(root);
-                    this.checkOverflow(root);
-                    if (record) record.dirtyFit = false;
+                    // 等一帧：CM 的 requestMeasure 和图片解码都要先落地，
+                    // 否则量到的仍是加载前的旧高度。
+                    requestAnimationFrame(() => {
+                        if (!root.isConnected || this.currentPageEl !== root) {
+                            return;
+                        }
+                        this.fitPageElement(root);
+                        this.checkOverflow(root);
+                        if (record) record.dirtyFit = false;
+                    });
                 },
                 { once: true }
             );
@@ -3124,9 +3530,7 @@ export class SlidesApp {
             rule.className = 'title-rule';
             header.appendChild(rule);
         } else if (!split && page.continued) {
-            header.innerHTML = `<div class="slide-cont-title">${this.escapeHtml(
-                this.pageTitle(page).replace(/（续）$/, '')
-            )}<span>（续）</span></div>`;
+            header.innerHTML = '<div class="slide-cont-title"><span class="slide-cont-label"></span><span>（续）</span></div>';
         }
         if (header.childNodes.length > 0) stage.appendChild(header);
 
@@ -3268,11 +3672,27 @@ export class SlidesApp {
                 (child): child is HTMLElement => child instanceof HTMLElement
             );
             if (children.length === 0) continue;
-            const floor = this.fitFloor(container);
             // 按未缩放尺寸量（分页阶段的等比缩放也先撤掉，最后统一重算）
             for (const child of children) child.style.zoom = '1';
             const gap =
                 Number.parseFloat(getComputedStyle(container).rowGap) || 0;
+            // 双栏的每一列高度会跟着内容一起长（grid 行 auto），
+            // 拿它自己的 clientHeight 永远等于内容高、永远判不出溢出；
+            // 可用高度要取外层网格（它被 flex 限制在页面剩余空间里）。
+            const parent = container.parentElement;
+            const heightOwner =
+                parent?.classList.contains('slide-two-col') === true
+                    ? parent
+                    : container;
+            const availH = heightOwner.clientHeight;
+            const availW = container.clientWidth;
+            if (availH <= 0 || availW <= 0) continue;
+
+            // 图片先按 100/75/50/25% 挑一档能放下页面的宽度：图片高度
+            // 跟着宽度走，缩它不会把同页文字一起缩小；整页 zoom 只作为
+            // 文字 / 其它媒体仍然放不下时的兜底。
+            this.fitImageWidths(container, children, gap, availH);
+
             let totalH = gap * Math.max(0, children.length - 1);
             let maxW = 0;
             for (const child of children) {
@@ -3289,23 +3709,12 @@ export class SlidesApp {
                         : child.scrollWidth
                 );
             }
-            // 双栏的每一列高度会跟着内容一起长（grid 行 auto），
-            // 拿它自己的 clientHeight 永远等于内容高、永远判不出溢出；
-            // 可用高度要取外层网格（它被 flex 限制在页面剩余空间里）。
-            const parent = container.parentElement;
-            const heightOwner =
-                parent?.classList.contains('slide-two-col') === true
-                    ? parent
-                    : container;
-            const availH = heightOwner.clientHeight;
-            const availW = container.clientWidth;
-            if (availH <= 0 || availW <= 0) continue;
             const scale = Math.min(
                 1,
                 availH / Math.max(1, totalH),
                 availW / Math.max(1, maxW)
             );
-            const clamped = Math.max(0.4, scale);
+            const clamped = Math.max(this.fitFloor(container), scale);
             if (clamped >= 0.995) continue;
             for (const child of children) {
                 child.style.zoom = String(
@@ -3339,6 +3748,120 @@ export class SlidesApp {
     }
 
     /**
+     * 按整页可用高度给图片挑一档宽度（100 / 75 / 50 / 25%）。
+     *
+     * 图片高度与宽度成正比：先缩图片本身，同页文字仍是正常字号；
+     * 直接缩整页 zoom 会把文字一起拖小，观感差很多。这里只处理
+     * 「块里恰好一张已解码图片」的常见情况；多图块 / 未加载图片
+     * 保持满宽，继续交给 fitPageElement 的整页缩放兜底。
+     */
+    private fitImageWidths(
+        container: HTMLElement,
+        children: HTMLElement[],
+        gap: number,
+        availH: number
+    ): void {
+        // 半幅图（image-split）是满幅裁切版式，不能让图片缩出白边
+        if (container.closest('.layout-image-split')) return;
+
+        interface ImageEntry {
+            block: HTMLElement;
+            wrapper: HTMLElement;
+            img: HTMLImageElement;
+            /** 块里除图片外的行盒 / 内边距高度。 */
+            chrome: number;
+            /** 图片所在行的可用宽度：百分比档位的基准。 */
+            lineWidth: number;
+        }
+
+        const entries: ImageEntry[] = [];
+        for (const child of children) {
+            if (!child.classList.contains('kind-image')) continue;
+            const wrappers = child.querySelectorAll<HTMLElement>(
+                '.cm-md-image-wrapper'
+            );
+            if (wrappers.length !== 1) continue;
+            const img = wrappers[0].querySelector<HTMLImageElement>(
+                '.cm-md-image'
+            );
+            if (
+                !img ||
+                !img.complete ||
+                img.naturalWidth <= 0 ||
+                img.naturalHeight <= 0
+            ) {
+                continue;
+            }
+            // 先量 100% 状态：块高减图片高，就是图片之外固定占用的高度
+            wrappers[0].style.setProperty('--lwm-slide-image-width', '100%');
+            const line = wrappers[0].closest('.cm-line');
+            entries.push({
+                block: child,
+                wrapper: wrappers[0],
+                img,
+                chrome: Math.max(0, child.offsetHeight - img.offsetHeight),
+                lineWidth:
+                    line instanceof HTMLElement
+                        ? line.clientWidth
+                        : container.clientWidth,
+            });
+        }
+        if (entries.length === 0) return;
+
+        // 其它块先占掉高度，剩下的余量均分给本页图片（一页多图不抢）
+        let otherH = gap * Math.max(0, children.length - 1);
+        for (const child of children) {
+            if (!entries.some((entry) => entry.block === child)) {
+                otherH += child.offsetHeight;
+            }
+        }
+        const budget = Math.max(0, (availH - otherH) / entries.length);
+
+        for (const entry of entries) {
+            let chosen: number | null = null;
+            for (const percent of IMAGE_WIDTH_STEPS) {
+                // 和 CSS 的 min(100%, 档位) 保持同一口径：小图在 100%
+                // 档也按原始尺寸显示，不能被算成铺满整行。
+                const width = Math.min(
+                    entry.img.naturalWidth,
+                    (entry.lineWidth * percent) / 100
+                );
+                const height =
+                    (width * entry.img.naturalHeight) / entry.img.naturalWidth;
+                if (entry.chrome + height <= budget) {
+                    chosen = percent;
+                    break;
+                }
+            }
+            if (chosen === null) {
+                // 连 25% 都放不下（极端竖图）：按剩余高度反推一个精确
+                // 宽度百分比。档位是「优先使用」而不是硬下限 —— 否则
+                // 整页 zoom 对图片没效果（实测宽度不跟着缩），页面仍会溢出。
+                const targetH = Math.max(24, budget - entry.chrome);
+                const targetW =
+                    (targetH * entry.img.naturalWidth) /
+                    entry.img.naturalHeight;
+                chosen = Math.max(
+                    1,
+                    Math.min(
+                        IMAGE_WIDTH_STEPS[IMAGE_WIDTH_STEPS.length - 1],
+                        (targetW / Math.max(1, entry.lineWidth)) * 100
+                    )
+                );
+            }
+            if (chosen >= 100) {
+                // 100% 就放得下：撤掉变量，保持原来的满宽渲染
+                entry.wrapper.style.removeProperty('--lwm-slide-image-width');
+            } else {
+                entry.wrapper.style.setProperty(
+                    '--lwm-slide-image-width',
+                    `${chosen.toFixed(2)}%`
+                );
+            }
+        }
+    }
+
+    /**
      * 渲染 + 自适应之后再判一次是否真的溢出。
      *
      * 分页阶段的 overflow 是「按估算高度 + 最小缩放」得出的预判；
@@ -3358,10 +3881,26 @@ export class SlidesApp {
             overflow = this.measureOverflow(root);
         }
         const badge = root.querySelector('.overflow-badge');
+        if (root === this.currentPageEl) {
+            const page = this.pages[this.pageIndex];
+            if (page && page.overflow !== overflow) {
+                page.overflow = overflow;
+                this.updateChrome();
+            }
+        }
         if (!overflow) {
             badge?.remove();
+            if (root.hasAttribute('data-section-end') &&
+                (this.preparingPrint || !this.recordForEl(root)?.pending)) {
+                fitEndPattern(
+                    root,
+                    this.settings.endPattern,
+                    Number(root.dataset.chapterIndex) || 0
+                );
+            }
             return;
         }
+        root.querySelector('.slide-end-pattern')?.remove();
         if (badge) return;
         const next = document.createElement('div');
         next.className = 'overflow-badge';
@@ -3448,7 +3987,11 @@ export class SlidesApp {
         // 合成片段（超高块按行拆出来的）：段落/引用/列表/表格只读，
         // 提交半块会把原文结构打散；代码块例外 —— 片段带的是原样代码行 +
         // 合成围栏，提交时只替换对应的源码行区间，可以安全编辑。
-        if (this.options.onExitPresentation || (block.synthetic && block.kind !== 'code')) {
+        if (
+            this.presenting ||
+            this.options.onExitPresentation ||
+            (block.synthetic && block.kind !== 'code')
+        ) {
             wrap.classList.add('slide-block-static');
             return;
         }
@@ -3956,6 +4499,48 @@ export class SlidesApp {
             if (frame) this.chooseFrame(frame);
             return;
         }
+        const layoutOption = target.closest(
+            '.slides-layout-popover [data-layout]'
+        ) as HTMLElement | null;
+        if (layoutOption) {
+            const layout = layoutOption.dataset.layout as
+                | LayoutKind
+                | 'auto'
+                | undefined;
+            if (layout) this.previewLayout(layout);
+            return;
+        }
+        const applyLayout = target.closest(
+            '.slides-layout-popover [data-layout-command]'
+        ) as HTMLElement | null;
+        if (applyLayout) {
+            const command = applyLayout.dataset.layoutCommand;
+            if (command === 'apply' && this.pendingLayout) {
+                void this.chooseLayout(this.pendingLayout);
+            } else if (command === 'cancel') {
+                this.pendingLayout = null;
+                this.pendingLayoutSummary = '';
+                this.updateLayoutMenu();
+            }
+            return;
+        }
+        const slideCommand = target.closest(
+            '.slides-layout-popover [data-slide-command]'
+        ) as HTMLElement | null;
+        if (slideCommand) {
+            this.runSlideCommand(slideCommand.dataset.slideCommand ?? '');
+            return;
+        }
+        const typeOption = target.closest(
+            '.slides-type-popover [data-typography]'
+        ) as HTMLElement | null;
+        if (typeOption) {
+            const typography = typeOption.dataset.typography as
+                | SlidesTypography
+                | undefined;
+            if (typography) this.chooseTypography(typography);
+            return;
+        }
         const button = target.closest(
             'button[data-action]'
         ) as HTMLButtonElement | null;
@@ -3963,9 +4548,20 @@ export class SlidesApp {
         const action = button.dataset.action;
         if (action === 'prev') void this.go(-1);
         else if (action === 'next') void this.go(1);
+        else if (action === 'overview') this.toggleOverview();
+        else if (action === 'check') this.jumpToNextIssue();
         else if (action === 'theme') this.toggleThemeMenu();
         else if (action === 'frame') this.toggleFrameMenu();
-        else if (action === 'fullscreen') void this.toggleFullscreen();
+        else if (action === 'layout') this.toggleLayoutMenu();
+        else if (action === 'typography') this.toggleTypographyMenu();
+        else if (action === 'rehearsal') this.toggleRehearsal();
+        else if (action === 'fullscreen') void this.toggleFullscreen(false);
+        else if (action === 'fullscreen-start') void this.toggleFullscreen(true);
+        else if (action === 'export-pdf') {
+            void this.flushEdit().then(() => {
+                this.options.onExportPdf?.(slidesAudienceText(this.fullText));
+            });
+        }
         else if (action === 'rebuild') {
             this.rebuilding = true;
             void this.rebuild(null);
@@ -4001,13 +4597,550 @@ export class SlidesApp {
         }
     }
 
+    /** 版式菜单：当前逻辑页的选项、降级说明和结构命令。 */
+    private toggleLayoutMenu(force?: boolean): void {
+        const open = force ?? this.layoutPopover.hidden;
+        this.layoutPopover.hidden = !open;
+        this.layoutButton.setAttribute('aria-expanded', String(open));
+        if (!open) {
+            this.pendingLayout = null;
+            this.pendingLayoutSummary = '';
+        }
+        if (open) {
+            this.themePopover.hidden = true;
+            this.framePopover.hidden = true;
+            this.typographyPopover.hidden = true;
+            this.updateLayoutMenu();
+        }
+    }
+
+    /** 字号档菜单。 */
+    private toggleTypographyMenu(force?: boolean): void {
+        const open = force ?? this.typographyPopover.hidden;
+        this.typographyPopover.hidden = !open;
+        this.typographyButton.setAttribute('aria-expanded', String(open));
+        if (open) {
+            this.themePopover.hidden = true;
+            this.framePopover.hidden = true;
+            this.layoutPopover.hidden = true;
+            this.updateTypographyMenu();
+        }
+    }
+
+    private updateLayoutMenu(): void {
+        const page = this.pages[this.pageIndex];
+        if (!page) {
+            this.layoutPopover.innerHTML = '';
+            return;
+        }
+        const slide =
+            page.logicalIndex >= 0
+                ? this.deck?.logical[page.logicalIndex]
+                : undefined;
+        const saved =
+            slide?.layoutDirectiveLine !== undefined ? page.requestedLayout : 'auto';
+        const current = this.pendingLayout ?? saved;
+        const rows = LAYOUT_ORDER.map((layout) => {
+            const active = layout === current;
+            const label = layout === 'auto' ? '自动' : LAYOUT_LABEL[layout];
+            return `<button type="button" data-layout="${layout}" role="menuitemradio"
+                aria-checked="${active}" class="${active ? 'active' : ''}">${label}</button>`;
+        });
+        if (page.fallbackReason) {
+            rows.push(
+                `<div class="slides-menu-note">${this.escapeHtml(
+                    page.fallbackReason
+                )}</div>`
+            );
+        }
+        if (this.pendingLayout) {
+            rows.push(
+                `<div class="slides-menu-note slides-layout-preview">${this.escapeHtml(
+                    this.pendingLayoutSummary || '尚未计算预览结果'
+                )}</div>`,
+                '<button type="button" data-layout-command="apply" class="slides-layout-apply">应用版式</button>',
+                '<button type="button" data-layout-command="cancel">取消预览</button>'
+            );
+        }
+        rows.push(
+            '<div class="slides-context-sep"></div>',
+            '<button type="button" data-slide-command="break">在此块前换页</button>',
+            '<button type="button" data-slide-command="source">定位源码</button>'
+        );
+        this.layoutPopover.innerHTML = rows.join('');
+    }
+
+    private updateTypographyMenu(): void {
+        this.typographyPopover
+            .querySelectorAll<HTMLElement>('[data-typography]')
+            .forEach((option) => {
+                const active =
+                    option.dataset.typography === this.settings.typography;
+                option.classList.toggle('active', active);
+                option.setAttribute('aria-checked', String(active));
+            });
+    }
+
     /** 点击菜单外面收起下拉。 */
     private onDocumentPointerDown(event: PointerEvent): void {
-        if (this.themePopover.hidden && this.framePopover.hidden) return;
+        if (
+            this.themePopover.hidden &&
+            this.framePopover.hidden &&
+            this.layoutPopover.hidden &&
+            this.typographyPopover.hidden
+        ) {
+            return;
+        }
         const target = event.target as Element | null;
         if (target?.closest?.('.slides-menu')) return;
+        this.closeToolbarMenus();
+    }
+
+    /** 收起工具栏所有下拉。 */
+    private closeToolbarMenus(): void {
         this.toggleThemeMenu(false);
         this.toggleFrameMenu(false);
+        this.toggleLayoutMenu(false);
+        this.toggleTypographyMenu(false);
+        this.pendingLayout = null;
+        this.pendingLayoutSummary = '';
+    }
+
+    /** 页号输入框：一次解析、越界保留原页并给出可用范围。 */
+    private jumpToInputPage(): void {
+        if (this.pages.length === 0) {
+            this.pageInfoEl.value = '1';
+            return;
+        }
+        const target = Number.parseInt(this.pageInfoEl.value, 10);
+        if (!Number.isFinite(target)) {
+            this.pageInfoEl.value = String(this.pageIndex + 1);
+            return;
+        }
+        if (target < 1 || target > this.pages.length) {
+            this.setStatus(`页码需要在 1–${this.pages.length} 之间`);
+            this.pageInfoEl.value = String(this.pageIndex + 1);
+            return;
+        }
+        void this.goTo(target - 1);
+    }
+
+    /** 当前页表已知的问题；不为了计数而触发全篇测量。 */
+    private collectIssues(): Array<{ index: number; reason: string }> {
+        const issues: Array<{ index: number; reason: string }> = [];
+        this.pages.forEach((page, index) => {
+            if (page.overflow) {
+                issues.push({ index, reason: '内容超出页面' });
+            } else if (page.fallbackReason) {
+                issues.push({ index, reason: page.fallbackReason });
+            }
+        });
+        return issues;
+    }
+
+    /** 检查按钮：从当前页往后循环定位下一条已知问题。 */
+    private jumpToNextIssue(): void {
+        const issues = this.collectIssues();
+        if (issues.length === 0) {
+            this.setStatus('已测量的页面未发现溢出或版式降级');
+            return;
+        }
+        const next =
+            issues.find((issue) => issue.index > this.pageIndex) ?? issues[0];
+        void this.goTo(next.index);
+        this.setStatus(`第 ${next.index + 1} 页：${next.reason}`);
+    }
+
+    /** 应用版式命令；编辑中的块先提交，避免候选文本基于旧全文。 */
+    private async chooseLayout(next: LayoutKind | 'auto'): Promise<void> {
+        this.toggleLayoutMenu(false);
+        this.pendingLayout = null;
+        this.pendingLayoutSummary = '';
+        await this.flushEdit();
+        const page = this.pages[this.pageIndex];
+        if (!page || !this.deck) return;
+        const result = setSlideLayout(this.deck, page, next);
+        this.applyStructureCommand(result);
+    }
+
+    /**
+     * 只计算候选全文和降级结果，不写文档、不改当前页。
+     * 用户确认「应用版式」后才走 chooseLayout。
+     */
+    private previewLayout(next: LayoutKind | 'auto'): void {
+        const page = this.pages[this.pageIndex];
+        if (!page || !this.deck) return;
+        const result = setSlideLayout(this.deck, page, next);
+        if ('error' in result) {
+            this.pendingLayoutSummary = result.error;
+            this.pendingLayout = null;
+            this.updateLayoutMenu();
+            return;
+        }
+        const candidate = parseDeck(result.text, this.settings.headingLevel);
+        const candidateIndex =
+            findLogicalSlideByLine(candidate, result.anchorLine) ??
+            page.logicalIndex;
+        const slide = candidate.logical[candidateIndex];
+        if (next === 'auto' || !slide) {
+            this.pendingLayout = next;
+            this.pendingLayoutSummary =
+                '预览：恢复自动判定；应用后按当前内容重新分页。';
+            this.updateLayoutMenu();
+            return;
+        }
+        const resolution = previewLayoutResolution(slide, next);
+        const segments = Math.max(1, slide.segments.length);
+        this.pendingLayout = next;
+        this.pendingLayoutSummary = resolution.fallbackReason
+            ? `预览：${LAYOUT_LABEL[next]}无法完整表达当前内容，将自动改用正文（${resolution.fallbackReason}）。`
+            : `预览：将使用${LAYOUT_LABEL[next]}，当前逻辑页含 ${slide.blocks.length} 个正文块、${segments} 个分页段。`;
+        this.updateLayoutMenu();
+    }
+
+    /** 版式菜单里的结构命令。 */
+    private async runSlideCommand(command: string): Promise<void> {
+        this.toggleLayoutMenu(false);
+        const page = this.pages[this.pageIndex];
+        if (!page) return;
+        if (command === 'source') {
+            const line = firstSourceLine(page);
+            if (line !== null) this.options.onRevealSource?.(line);
+            return;
+        }
+        if (command === 'break') {
+            await this.flushEdit();
+            if (!this.deck) return;
+            const current = this.pages[this.pageIndex];
+            if (!current) return;
+            this.applyStructureCommand(breakBeforePage(this.deck, current));
+        }
+    }
+
+    /** 把纯函数层算出的候选全文交给隐藏 CM，保持一步撤销。 */
+    private applyStructureCommand(
+        result: SlideCommandResult | { error: string }
+    ): void {
+        if ('error' in result) {
+            this.setStatus(result.error);
+            return;
+        }
+        if (result.text === this.fullText) {
+            this.setStatus('内容没有变化');
+            return;
+        }
+        this.fullText = result.text;
+        this.options.onEdit(result.text);
+        this.setStatus(result.summary);
+        this.scheduleRebuild(result.anchorLine);
+    }
+
+    private chooseTypography(next: SlidesTypography): void {
+        this.toggleTypographyMenu(false);
+        if (this.settings.typography === next) return;
+        this.settings.typography = next;
+        settingsState.set('slidesTypography', next);
+        this.options.onPersistSetting('slidesTypography', next);
+        this.host.classList.toggle(
+            'slides-projection-type',
+            next === 'projection'
+        );
+        setSlideTypographyMode(next);
+        this.clearCaches();
+        this.updateChrome();
+        if (!this.active) {
+            this.dirty = true;
+            return;
+        }
+        this.beginReady();
+        void this.rebuild(this.getCurrentLine0());
+    }
+
+    // =================================================================
+    // 总览 / 排练
+    // =================================================================
+
+    /** 总览是覆盖层，不复制页面编辑器，也不改变当前页。 */
+    private toggleOverview(force?: boolean): void {
+        if (this.overviewEl && force !== true) {
+            this.closeOverview();
+            return;
+        }
+        if (!this.overviewEl) {
+            this.overviewReturnFocus = document.activeElement as HTMLElement;
+            const panel = document.createElement('div');
+            panel.className = 'slides-overview';
+            panel.setAttribute('role', 'dialog');
+            panel.setAttribute('aria-label', '幻灯片总览');
+            panel.innerHTML = `
+                <div class="slides-overview-panel">
+                    <div class="slides-overview-head">
+                        <strong>总览</strong>
+                        <input type="search" data-overview-search placeholder="搜索页码、标题或正文…" aria-label="搜索幻灯片">
+                        <span class="slides-overview-count"></span>
+                        <button type="button" data-overview-action="close" title="关闭总览（Esc）">关闭</button>
+                    </div>
+                    <div class="slides-overview-list" role="listbox" aria-label="幻灯片页面"></div>
+                </div>
+            `;
+            panel.addEventListener('click', (event) => {
+                const target = event.target as Element | null;
+                if (target === panel) this.closeOverview();
+                const close = target?.closest?.('[data-overview-action="close"]');
+                if (close) this.closeOverview();
+                const item = target?.closest?.<HTMLElement>('[data-overview-page]');
+                if (item) {
+                    const index = Number(item.dataset.overviewPage);
+                    if (Number.isSafeInteger(index)) {
+                        this.closeOverview();
+                        void this.goTo(index);
+                    }
+                }
+            });
+            panel.addEventListener('input', (event) => {
+                const input = event.target as HTMLInputElement;
+                if (!input.matches('[data-overview-search]')) return;
+                this.overviewQuery = input.value;
+                this.renderOverview();
+            });
+            this.host.appendChild(panel);
+            this.overviewEl = panel;
+        }
+        this.toggleThemeMenu(false);
+        this.toggleFrameMenu(false);
+        this.toggleLayoutMenu(false);
+        this.toggleTypographyMenu(false);
+        this.renderOverview();
+        this.overviewEl
+            .querySelector<HTMLInputElement>('[data-overview-search]')
+            ?.focus();
+    }
+
+    private closeOverview(): void {
+        if (!this.overviewEl) return;
+        this.overviewEl.remove();
+        this.overviewEl = null;
+        this.overviewQuery = '';
+        this.overviewReturnFocus?.focus?.();
+        this.overviewReturnFocus = null;
+    }
+
+    private renderOverview(): void {
+        const panel = this.overviewEl;
+        if (!panel) return;
+        const list = panel.querySelector<HTMLElement>('.slides-overview-list');
+        const count = panel.querySelector<HTMLElement>('.slides-overview-count');
+        if (!list) return;
+        const query = this.overviewQuery.trim().toLowerCase();
+        const matches: number[] = [];
+        this.pages.forEach((page, index) => {
+            if (query) {
+                const haystack = [
+                    String(index + 1),
+                    this.pageTitle(page),
+                    pageSnippet(page, 400),
+                ]
+                    .join(' ')
+                    .toLowerCase();
+                if (!haystack.includes(query)) return;
+            }
+            matches.push(index);
+        });
+        if (count) {
+            count.textContent = query
+                ? `${matches.length} / ${this.pages.length}`
+                : `${this.pages.length} 页`;
+        }
+        list.innerHTML = matches
+            .slice(0, 240)
+            .map((index) => {
+                const page = this.pages[index];
+                const title =
+                    this.pageTitle(page) ||
+                    (page.layout === 'cover' ? '封面' : '无标题页');
+                const notes = notesForPage(this.deck, page).length;
+                const reason = page.fallbackReason
+                    ? `<span class="slides-overview-warn">${this.escapeHtml(
+                          page.fallbackReason
+                      )}</span>`
+                    : '';
+                return `<button type="button" class="slides-overview-card ${
+                    index === this.pageIndex ? 'active' : ''
+                }" data-overview-page="${index}" role="option" aria-selected="${
+                    index === this.pageIndex
+                }">
+                    <span class="slides-overview-no">${index + 1}</span>
+                    <span class="slides-overview-body">
+                        <strong>${this.escapeHtml(title)}</strong>
+                        <span>${this.escapeHtml(pageSnippet(page))}</span>
+                        <small>${LAYOUT_LABEL[page.layout]}${
+                            page.continued ? ' · 续页' : ''
+                        }${notes ? ' · 有讲稿' : ''}${
+                            formatSourceRange(page)
+                                ? ` · ${formatSourceRange(page)}`
+                                : ''
+                        }${reason}</small>
+                    </span>
+                </button>`;
+            })
+            .join('');
+    }
+
+    /** 排练条常驻在舞台右下角；正式放映前自动隐藏。 */
+    private toggleRehearsal(force?: boolean): void {
+        if (this.rehearsalEl && force !== true) {
+            this.closeRehearsal();
+            return;
+        }
+        if (this.rehearsalEl) return;
+        this.rehearsalReturnFocus = document.activeElement as HTMLElement;
+        const panel = document.createElement('aside');
+        panel.className = 'slides-rehearsal';
+        panel.setAttribute('aria-label', '排练助手');
+        panel.addEventListener('click', (event) => {
+            const button = (event.target as Element | null)?.closest?.<
+                HTMLElement
+            >('[data-rehearsal-action]');
+            if (!button) return;
+            const action = button.dataset.rehearsalAction;
+            if (action === 'close') this.closeRehearsal();
+            else if (action === 'pause') this.toggleRehearsalPause();
+            else if (action === 'edit') {
+                this.rehearsalEditing = true;
+                this.renderRehearsal();
+            } else if (action === 'cancel-edit') {
+                this.rehearsalEditing = false;
+                this.renderRehearsal();
+            } else if (action === 'save-note') {
+                const textarea = panel.querySelector<HTMLTextAreaElement>(
+                    '[data-rehearsal-note]'
+                );
+                this.saveRehearsalNote(textarea?.value ?? '');
+            }
+        });
+        this.host.appendChild(panel);
+        this.rehearsalEl = panel;
+        this.rehearsalStartedAt = performance.now();
+        this.rehearsalPausedAt = 0;
+        this.rehearsalPausedMs = 0;
+        this.startRehearsalTimer();
+        this.renderRehearsal();
+    }
+
+    private closeRehearsal(): void {
+        if (!this.rehearsalEl) return;
+        if (this.rehearsalTimer !== null) {
+            window.clearInterval(this.rehearsalTimer);
+            this.rehearsalTimer = null;
+        }
+        this.rehearsalEl.remove();
+        this.rehearsalEl = null;
+        this.rehearsalEditing = false;
+        this.rehearsalReturnFocus?.focus?.();
+        this.rehearsalReturnFocus = null;
+    }
+
+    private startRehearsalTimer(): void {
+        if (this.rehearsalTimer !== null) return;
+        this.rehearsalTimer = window.setInterval(() => {
+            this.updateRehearsalTime();
+        }, 500);
+    }
+
+    private rehearsalElapsedMs(): number {
+        const now = this.rehearsalPausedAt || performance.now();
+        return Math.max(
+            0,
+            now - this.rehearsalStartedAt - this.rehearsalPausedMs
+        );
+    }
+
+    private toggleRehearsalPause(): void {
+        if (this.rehearsalPausedAt) {
+            this.rehearsalPausedMs += performance.now() - this.rehearsalPausedAt;
+            this.rehearsalPausedAt = 0;
+        } else {
+            this.rehearsalPausedAt = performance.now();
+        }
+        this.renderRehearsal();
+    }
+
+    private updateRehearsalTime(): void {
+        const text = this.rehearsalEl?.querySelector<HTMLElement>(
+            '[data-rehearsal-time]'
+        );
+        if (text) text.textContent = this.formatDuration(this.rehearsalElapsedMs());
+    }
+
+    private formatDuration(ms: number): string {
+        const total = Math.floor(ms / 1000);
+        const minutes = Math.floor(total / 60);
+        const seconds = total % 60;
+        return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(
+            2,
+            '0'
+        )}`;
+    }
+
+    private renderRehearsal(): void {
+        const panel = this.rehearsalEl;
+        if (!panel) return;
+        const page = this.pages[this.pageIndex];
+        const next = this.pages[this.pageIndex + 1];
+        const notes = page ? noteTextForPage(this.deck, page) : '';
+        const nextTitle = next ? this.pageTitle(next) || '无标题页' : '已到最后一页';
+        const nextSnippet = next ? pageSnippet(next, 80) : '';
+        const paused = this.rehearsalPausedAt > 0;
+        const noteBody = this.rehearsalEditing
+            ? `<textarea data-rehearsal-note spellcheck="false" placeholder="写下这一页的提示，保存后会写入 Markdown 的讲稿注释。">${this.escapeHtml(
+                  notes
+              )}</textarea>
+               <div class="slides-rehearsal-actions">
+                   <button type="button" data-rehearsal-action="save-note">保存到文档</button>
+                   <button type="button" data-rehearsal-action="cancel-edit">取消</button>
+               </div>`
+            : `<div class="slides-rehearsal-notes">${
+                  notes
+                      ? this.escapeHtml(notes).replace(/\n/g, '<br>')
+                      : '这一页还没有讲稿。'
+              }</div>
+               <button type="button" data-rehearsal-action="edit">${
+                   notes ? '编辑讲稿' : '添加讲稿'
+               }</button>`;
+        panel.innerHTML = `
+            <div class="slides-rehearsal-head">
+                <strong>排练</strong>
+                <span data-rehearsal-time>${this.formatDuration(
+                    this.rehearsalElapsedMs()
+                )}</span>
+                <button type="button" data-rehearsal-action="pause">${
+                    paused ? '继续' : '暂停'
+                }</button>
+                <button type="button" data-rehearsal-action="close" title="关闭排练（Esc）">关闭</button>
+            </div>
+            <div class="slides-rehearsal-page">第 ${this.pageIndex + 1} 页 · ${
+                page ? LAYOUT_LABEL[page.layout] : '无内容'
+            }</div>
+            ${noteBody}
+            <div class="slides-rehearsal-next">
+                <span>下一页</span>
+                <strong>${this.escapeHtml(nextTitle)}</strong>
+                ${nextSnippet ? `<small>${this.escapeHtml(nextSnippet)}</small>` : ''}
+            </div>
+        `;
+        this.updateRehearsalTime();
+    }
+
+    private saveRehearsalNote(text: string): void {
+        const page = this.pages[this.pageIndex];
+        if (!page || !this.deck) return;
+        const result = setSlideNote(this.deck, page, text);
+        if ('error' in result) {
+            this.setStatus(result.error);
+            return;
+        }
+        this.rehearsalEditing = false;
+        this.applyStructureCommand(result);
     }
 
     /** 把当前边框装饰在菜单里标成选中。 */
@@ -4074,10 +5207,17 @@ export class SlidesApp {
     }
 
     /** 浏览器内用原生全屏，VS Code Webview 则交给独立放映窗口。 */
-    private async toggleFullscreen(): Promise<void> {
+    private async toggleFullscreen(fromBeginning = false): Promise<void> {
         if (this.presenting) {
             await this.exitPresenting();
             return;
+        }
+        this.closeOverview();
+        this.closeRehearsal();
+        this.closeToolbarMenus();
+        if (fromBeginning && this.pages.length > 0) {
+            this.pageIndex = 0;
+            this.renderPage();
         }
         const pendingEdit = this.flushEdit();
         const element = this.host as HTMLElement & {
@@ -4100,8 +5240,17 @@ export class SlidesApp {
         if (this.options.onOpenPresentation) {
             const page = this.pages[this.pageIndex];
             // 续页沿用上一页标题，用正文块的起始行可以直接定位到续页。
-            const startLine = page?.blocks[0]?.fromLine ?? page?.titleBlock?.fromLine ?? null;
-            this.options.onOpenPresentation(this.fullText, startLine, this.readLiveBodyFontPx());
+            const startLine = fromBeginning
+                ? null
+                : page?.sourceSpans[0]?.first ??
+                  page?.titleBlock?.fromLine ??
+                  null;
+            // 讲稿和快速卡片在 Webview 内就先清掉，扩展宿主拿不到原文。
+            this.options.onOpenPresentation(
+                slidesAudienceText(this.fullText),
+                startLine,
+                this.readLiveBodyFontPx()
+            );
             return;
         }
         this.fallbackPresenting = true;
@@ -4143,9 +5292,26 @@ export class SlidesApp {
     private applyPresenting(on: boolean): void {
         if (this.presenting === on) return;
         this.presenting = on;
+        if (on) {
+            this.blackout = false;
+            this.host.classList.remove('slides-blackout');
+            this.closeOverview();
+            this.closeRehearsal();
+            this.closeToolbarMenus();
+        } else {
+            this.blackout = false;
+            this.host.classList.remove('slides-blackout');
+        }
         this.host.classList.toggle('slides-presenting', on);
-        this.fullscreenButton.textContent = on ? '退出全屏' : '全屏';
+        this.fullscreenButton.textContent = on ? '退出放映' : '放映';
         requestAnimationFrame(() => this.fitStage());
+    }
+
+    /** 放映时 B 键黑屏 / 恢复；编排态不响应。 */
+    private toggleBlackout(): void {
+        if (!this.presenting) return;
+        this.blackout = !this.blackout;
+        this.host.classList.toggle('slides-blackout', this.blackout);
     }
 
     // =================================================================
@@ -4163,10 +5329,20 @@ export class SlidesApp {
      */
     private onWheel(event: WheelEvent): void {
         if (!this.active || this.rebuilding) return;
+        if (this.blackout) {
+            event.preventDefault();
+            return;
+        }
         // 右侧快速卡片栏有自己的滚动（长卡片 / 固定卡片）：滚轮落在卡片上
         // 不翻页，否则卡片内容还没滚完就先换了下一页。
         const wheelTarget = event.target as Element | null;
-        if (wheelTarget?.closest?.('.lwm-qcards')) return;
+        if (
+            wheelTarget?.closest?.(
+                '.lwm-qcards, .slides-overview, .slides-rehearsal'
+            )
+        ) {
+            return;
+        }
         // 触控板横向双指：让浏览器自己处理，不翻页
         if (Math.abs(event.deltaX) > Math.abs(event.deltaY) * 1.2) return;
 
@@ -4214,6 +5390,24 @@ export class SlidesApp {
 
     private onKeyDown(event: KeyboardEvent): void {
         if (!this.active) return;
+        const targetEl = event.target as HTMLElement | null;
+
+        // 总览 / 排练是模态感很强的临时界面，Esc 只关最上层。
+        if (event.key === 'Escape' && this.overviewEl) {
+            event.preventDefault();
+            this.closeOverview();
+            return;
+        }
+        if (event.key === 'Escape' && this.rehearsalEl) {
+            event.preventDefault();
+            if (this.rehearsalEditing) {
+                this.rehearsalEditing = false;
+                this.renderRehearsal();
+            } else {
+                this.closeRehearsal();
+            }
+            return;
+        }
         // 键盘操作（翻页 / 放映 / 撤销）期间旧菜单立刻失效。
         // 菜单按钮自己收到的 Enter / Space 不算：那是要激活按钮，别把
         // 按钮在 click 之前从 DOM 里摘掉。
@@ -4225,16 +5419,57 @@ export class SlidesApp {
         // Esc 的第一优先级是收下拉菜单，其次是退出放映
         if (
             event.key === 'Escape' &&
-            (!this.themePopover.hidden || !this.framePopover.hidden)
+            (!this.themePopover.hidden ||
+                !this.framePopover.hidden ||
+                !this.layoutPopover.hidden ||
+                !this.typographyPopover.hidden)
         ) {
             event.preventDefault();
-            this.toggleThemeMenu(false);
-            this.toggleFrameMenu(false);
+            this.closeToolbarMenus();
             return;
         }
         if (event.key === 'Escape' && this.presenting) {
             event.preventDefault();
             void this.exitPresenting();
+            return;
+        }
+
+        // 放映态只接受翻页、黑屏和退出。保存 / 撤销 / 主题 / 版式都不能
+        // 在观众画面里触发，避免一次误按改到文档。
+        if (this.presenting) {
+            if (event.key === 'F5') {
+                event.preventDefault();
+                void this.exitPresenting();
+                return;
+            }
+            if (event.key === 'b' || event.key === 'B') {
+                event.preventDefault();
+                this.toggleBlackout();
+                return;
+            }
+            if (
+                event.key === 'ArrowRight' ||
+                event.key === 'PageDown' ||
+                event.key === ' '
+            ) {
+                event.preventDefault();
+                if (!this.blackout) void this.go(1);
+                return;
+            }
+            if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
+                event.preventDefault();
+                if (!this.blackout) void this.go(-1);
+                return;
+            }
+            if (event.key === 'Home' || event.key === 'End') {
+                event.preventDefault();
+                if (!this.blackout) {
+                    void this.goTo(event.key === 'Home' ? 0 : this.pages.length - 1);
+                }
+                return;
+            }
+            // 其它按键（包括 Ctrl+S / Ctrl+Z / T）一律吞掉。
+            event.preventDefault();
             return;
         }
 
@@ -4250,11 +5485,11 @@ export class SlidesApp {
         // F5 和工具栏共用放映入口，放映前提交正在编辑的块。
         if (event.key === 'F5') {
             event.preventDefault();
-            void this.toggleFullscreen();
+            void this.toggleFullscreen(false);
             return;
         }
 
-        const target = event.target as HTMLElement | null;
+        const target = targetEl;
         if (target?.closest?.('.cm-editor')) {
             if (event.key === 'Escape') {
                 // CM 的 Esc 只提交、不 blur；下一帧主动失焦回到显示态
@@ -4262,6 +5497,27 @@ export class SlidesApp {
                     (document.activeElement as HTMLElement | null)?.blur();
                 }, 0);
             }
+            return;
+        }
+
+        // 输入框、搜索和讲稿编辑保留原生按键；页面号输入自己的 Enter
+        // 在 input 监听里处理，不能让这里的空格 / 方向键抢走。
+        if (
+            target?.closest?.(
+                'input, textarea, select, [contenteditable="true"]'
+            )
+        ) {
+            return;
+        }
+
+        if (event.key === 'o' || event.key === 'O') {
+            event.preventDefault();
+            this.toggleOverview();
+            return;
+        }
+        if (event.key === 'r' || event.key === 'R') {
+            event.preventDefault();
+            this.toggleRehearsal();
             return;
         }
 
@@ -4298,7 +5554,7 @@ export class SlidesApp {
         } else if (event.key === 'End') {
             event.preventDefault();
             void this.goTo(this.pages.length - 1);
-        } else if (event.key === 't' || event.key === 'T') {
+        } else if (!this.presenting && (event.key === 't' || event.key === 'T')) {
             this.cycleThemeSetting();
         }
     }
@@ -4318,9 +5574,27 @@ export class SlidesApp {
     // =================================================================
 
     private updateChrome(): void {
-        this.pageInfoEl.textContent = `${this.pageIndex + 1} / ${Math.max(1, this.pages.length)}`;
-        this.layoutEl.textContent =
-            this.pages[this.pageIndex]?.layout ?? '';
+        const page = this.pages[this.pageIndex];
+        if (document.activeElement !== this.pageInfoEl) {
+            this.pageInfoEl.value = String(this.pageIndex + 1);
+        }
+        this.pageInfoEl.max = String(Math.max(1, this.pages.length));
+        this.pageTotalEl.textContent = `/ ${Math.max(1, this.pages.length)}`;
+        const actual = page ? LAYOUT_LABEL[page.layout] : '';
+        const requested = page ? LAYOUT_LABEL[page.requestedLayout] : '';
+        this.layoutEl.textContent = page
+            ? page.fallbackReason
+                ? `${actual}（${requested}→正文）`
+                : actual
+            : '';
+        this.layoutEl.title = page?.fallbackReason ?? '';
+        this.layoutButton.textContent = page
+            ? `版式：${actual} ▾`
+            : '版式 ▾';
+        this.layoutButton.setAttribute(
+            'aria-expanded',
+            String(!this.layoutPopover.hidden)
+        );
         this.themeButton.textContent =
             this.settings.theme === 'auto'
                 ? `主题：自动（${DECK_LABEL[this.effectiveTheme]}）`
@@ -4334,8 +5608,27 @@ export class SlidesApp {
             'aria-expanded',
             String(!this.framePopover.hidden)
         );
+        this.typographyButton.textContent =
+            this.settings.typography === 'projection'
+                ? '字号：投影'
+                : '字号：跟随编辑器';
+        this.typographyButton.setAttribute(
+            'aria-expanded',
+            String(!this.typographyPopover.hidden)
+        );
+        const issues = this.collectIssues();
+        this.checkButton.textContent = issues.length
+            ? `检查 ${issues.length}`
+            : '检查';
+        this.checkButton.title = issues.length
+            ? `${issues.length} 页需要注意，点击定位`
+            : '未发现溢出或版式降级';
+        this.updateLayoutMenu();
         this.updateThemeMenu();
         this.updateFrameMenu();
+        this.updateTypographyMenu();
+        if (this.overviewEl) this.renderOverview();
+        this.renderRehearsal();
     }
 
     private fitStage(): void {

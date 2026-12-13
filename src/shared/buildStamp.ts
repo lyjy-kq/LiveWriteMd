@@ -7,4 +7,4 @@
  *
  * @module shared/buildStamp
  */
-export const BUILD_STAMP = '2026-10-27+two-zone-prewarm';
+export const BUILD_STAMP = '2026-12-04+node-paste-fix';

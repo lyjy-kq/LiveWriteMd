@@ -138,6 +138,11 @@ export interface MindMapAppOptions {
      * 标题栏的模式按钮走同一条链路；缺省则右键菜单里不出现这一项。
      */
     onSwitchMode?: (mode: EditorMode) => void;
+    /**
+     * 节点展开 / 收起状态变化（点展开按钮、全部展开、展开祖先、拖动换位）。
+     * 宿主据此防抖写回 workspaceState，下次打开文件恢复同样的展开状态。
+     */
+    onViewStateChange?: () => void;
 }
 
 /** 导图导出载荷（webview → extension）。 */
@@ -399,6 +404,49 @@ export class MindMapApp {
         event.preventDefault();
     };
 
+    /**
+     * 画布按下时把键盘焦点拉回导图（webview iframe）。
+     *
+     * 为什么需要：画布上的 pointerdown 经常 preventDefault（拖节点 / 平移 /
+     * 拖选文字），浏览器因此不会执行「点击 → 焦点进入 iframe」的默认动作。
+     * 焦点一旦留在 VS Code 编辑器 / 工作台，后面按 Tab / Enter / Ctrl+C/V
+     * 就被 VS Code 自己的快捷键抢走（Tab 在编辑栏里跳转），用户必须再点
+     * 一次节点才「恢复」——其实只是焦点回来了。
+     *
+     * 容器带 tabindex=-1，可以程序化聚焦；聚焦后 window 捕获阶段的导图
+     * 快捷键分发就能正常收到键盘事件。
+     *
+     * 以下场景不抢焦点：
+     * - mini-CM / 输入控件：它们自己需要焦点（抢走还会触发 blur 提交）；
+     * - 卡片栏 / 工具条 / 右键菜单 / 搜索条 / 小地图：各有自己的焦点语义
+     *   （工具条按钮还刻意 preventDefault 保住编辑中的 mini-CM 焦点）；
+     * - 编辑会话仍在（点在编辑区内）：焦点必须留给 mini-CM。
+     */
+    public readonly onContainerPointerDownFocus = (event: PointerEvent): void => {
+        const target = event.target instanceof Element ? event.target : null;
+        if (
+            target?.closest(
+                '.cm-editor, input, textarea, select, [contenteditable="true"]'
+            )
+        ) {
+            return;
+        }
+        if (
+            target?.closest(
+                '.lwm-qcards, .lwm-toolbar, .lwm-sel-toolbar, .lwm-context-menu, .lwm-searchbar-host, .lwm-minimap'
+            )
+        ) {
+            return;
+        }
+        if (this.editSession) return;
+        if (document.activeElement === this.container) return;
+        // 双保险：先让 webview 自己的 window 拿回键盘焦点（VS Code 工作台
+        // 持有焦点时，部分 Electron 版本只 focus 内部元素还不够），再把
+        // 焦点落到画布容器上，后续 Tab / Enter / Ctrl+C/V 才会走导图快捷键。
+        window.focus();
+        this.container.focus({ preventScroll: true });
+    };
+
     /** 导出进行中（菜单连点防重）。 */
     public exportInFlight = false;
 
@@ -406,6 +454,8 @@ export class MindMapApp {
         this.container = container;
         this.options = options;
         ensureMindMapCss();
+        // 容器可程序化聚焦：点击画布时用它把键盘焦点拉进 webview
+        container.tabIndex = -1;
 
         this.searchBar = new MindmapSearchBar(container, {
             getMarkdown: () => this.markdown,
@@ -508,6 +558,8 @@ export class MindMapApp {
         window.addEventListener('keyup', this.handleWindowKeyUp, true);
         // 双击手势收尾（必须在容器捕获阶段，抢在画布 nodeLayer 的 dblclick 前）
         this.container.addEventListener('dblclick', this.onContainerDoubleClick, true);
+        // 点击画布 = 把键盘焦点拉回导图（否则 Tab / Enter / 复制粘贴被 VS Code 抢走）
+        this.container.addEventListener('pointerdown', this.onContainerPointerDownFocus, true);
         // 编辑会话的兜底提交钩子（blur 之外的几条遗漏路径，见各字段注释）
         document.addEventListener('pointerdown', this.onDocumentPointerDown, true);
         document.addEventListener('visibilitychange', this.onVisibilityChange);
@@ -867,6 +919,12 @@ export class MindMapApp {
         }
         const collapsed = this.canvas.applyExpandLevel(level);
         for (const uid of collapsed) this.collapsedUids.add(uid);
+        this.notifyViewStateChange();
+    }
+
+    /** 展开 / 收起状态变了：通知宿主持久化。 */
+    public notifyViewStateChange(): void {
+        this.options.onViewStateChange?.();
     }
 
     /** 节点尺寸上限 → 容器 CSS 变量。 */
@@ -933,6 +991,7 @@ export class MindMapApp {
         window.removeEventListener('keydown', this.handleWindowKeyDown, true);
         window.removeEventListener('keyup', this.handleWindowKeyUp, true);
         this.container.removeEventListener('dblclick', this.onContainerDoubleClick, true);
+        this.container.removeEventListener('pointerdown', this.onContainerPointerDownFocus, true);
         document.removeEventListener('pointerdown', this.onDocumentPointerDown, true);
         document.removeEventListener('visibilitychange', this.onVisibilityChange);
         this.container.removeEventListener('contextmenu', this.onContainerContextMenu);

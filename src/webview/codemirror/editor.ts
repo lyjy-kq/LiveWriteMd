@@ -57,6 +57,7 @@ import { searchMatchCount } from './extensions/searchMatchCount.js';
 import { searchPanelTheme, searchPanelKeymap, searchPanelPhrases } from './extensions/searchPanel.js';
 
 import type { LiveWriteMdEditorSettings } from '../../shared/types.js';
+import type { ReadingPosition } from '../../shared/readingPosition.js';
 
 /**
  * 文档内容变化回调。
@@ -83,6 +84,13 @@ type SelectionLineChangeCallback = (lineNumber: number) => void;
  * @returns void
  */
 type ViewportLineChangeCallback = (lineNumber: number) => void;
+
+/**
+ * 阅读位置变化回调。
+ *
+ * @param position - 当前视口顶部锚点（行号 + 行内比例 + 总行数）
+ */
+type ReadingPositionChangeCallback = (position: ReadingPosition) => void;
 
 
 /**
@@ -145,6 +153,18 @@ export class CodeMirrorEditor {
 
     /** 最近一次已经上报的视口行号，用于避免重复通知。 */
     private lastReportedViewportLine: number | null = null;
+
+    /** 阅读位置变化回调。 */
+    private onReadingPositionChangeCallback: ReadingPositionChangeCallback | undefined;
+
+    /** 阅读位置上上报的动画帧编号。 */
+    private readingPositionFrame: number | null = null;
+
+    /**
+     * 程序化恢复阅读位置期间屏蔽上报的时间戳（performance.now()）。
+     * 恢复过程本身会触发 scroll 事件，不能把它当成用户滚动写回存储。
+     */
+    private readingPositionSuppressUntil = 0;
 
     /** Flag to suppress onChange during programmatic updates */
     public suppressOnChange: boolean = false;
@@ -284,6 +304,104 @@ export class CodeMirrorEditor {
     }
 
     /**
+     * 安排在下一帧上报当前阅读位置。
+     *
+     * 与视口行上报共用同一个 scroll 事件，但独立合并：阅读位置需要带上
+     * 行内比例，不能只看行号。
+     *
+     * @param view - 当前 CodeMirror 编辑器视图
+     */
+    public scheduleReadingPositionReport(view: EditorView): void {
+        if (!this.onReadingPositionChangeCallback) {
+            return;
+        }
+        if (performance.now() < this.readingPositionSuppressUntil) {
+            return;
+        }
+        if (this.readingPositionFrame !== null) {
+            return;
+        }
+
+        this.readingPositionFrame = window.requestAnimationFrame(() => {
+            this.readingPositionFrame = null;
+            if (performance.now() < this.readingPositionSuppressUntil) {
+                return;
+            }
+            const position = this.getReadingPosition();
+            if (position) {
+                this.onReadingPositionChangeCallback?.(position);
+            }
+        });
+    }
+
+    /**
+     * 读取当前阅读位置。
+     *
+     * @returns 视口顶部锚点；编辑器未就绪时返回 null
+     */
+    public getReadingPosition(): ReadingPosition | null {
+        if (!this.view) {
+            return null;
+        }
+
+        const scroller = this.view.scrollDOM;
+        const block = this.view.lineBlockAtHeight(scroller.scrollTop);
+        const line = this.view.state.doc.lineAt(block.from).number;
+        const height = Math.max(1, block.height);
+        const offsetRatio = Math.min(
+            1,
+            Math.max(0, (scroller.scrollTop - block.top) / height)
+        );
+
+        return {
+            line,
+            offsetRatio: Math.round(offsetRatio * 1000) / 1000,
+            totalLines: this.view.state.doc.lines,
+        };
+    }
+
+    /**
+     * 滚动到指定阅读位置（不改选区、不抢焦点）。
+     *
+     * 行号先按当前文档裁剪；行内比例在目标行块内换算成像素。
+     * 恢复期间临时屏蔽阅读位置上报，避免程序化滚动把旧位置又写回去。
+     *
+     * @param position - 目标阅读位置
+     */
+    public scrollToReadingPosition(position: ReadingPosition): void {
+        if (!this.view) {
+            return;
+        }
+        if (!Number.isFinite(position.line) || position.line < 1) {
+            return;
+        }
+
+        const lineNumber = Math.min(
+            this.view.state.doc.lines,
+            Math.floor(position.line)
+        );
+        const targetLine = this.view.state.doc.line(lineNumber);
+        const block = this.view.lineBlockAt(targetLine.from);
+        const ratio = Math.min(1, Math.max(0, position.offsetRatio));
+
+        // 恢复期间 + 之后一小段时间都屏蔽上报：widget / 图片量高后
+        // CodeMirror 自己还会再触发一轮 scroll。
+        this.readingPositionSuppressUntil = performance.now() + 600;
+        this.view.scrollDOM.scrollTop = block.top + ratio * block.height;
+        this.view.requestMeasure();
+    }
+
+    /**
+     * 立即结束阅读位置的「程序化恢复不上报」窗口。
+     *
+     * 用户一旦滚轮 / 按键 / 拖滚动条，恢复流程会被取消；此时必须解除
+     * 屏蔽，否则用户紧接着的滚动会被当成恢复过程的一部分而丢掉一次保存。
+     */
+    public clearReadingPositionSuppression(): void {
+        this.readingPositionSuppressUntil = 0;
+    }
+
+    /**
      * Destroys the editor and cleans up resources.
      *
      * Safe to call multiple times or before create().
@@ -309,11 +427,16 @@ export class CodeMirrorEditor {
                 window.cancelAnimationFrame(this.viewportLineFrame);
                 this.viewportLineFrame = null;
             }
+            if (this.readingPositionFrame !== null) {
+                window.cancelAnimationFrame(this.readingPositionFrame);
+                this.readingPositionFrame = null;
+            }
             this.view.destroy();
             this.view = null;
         }
         this.onChangeCallback = undefined;
         this.onViewportLineChangeCallback = undefined;
+        this.onReadingPositionChangeCallback = undefined;
         this.pasteHandler = null;
         this.fontScaleChangeHandler = null;
         this.suppressOnChange = false;
@@ -455,6 +578,15 @@ export class CodeMirrorEditor {
         if (this.view) {
             this.reportViewportLine(this.view);
         }
+    }
+
+    /**
+     * 注册阅读位置变化回调。
+     *
+     * @param callback - 接收当前阅读位置的函数
+     */
+    onReadingPositionChange(callback: ReadingPositionChangeCallback): void {
+        this.onReadingPositionChangeCallback = callback;
     }
 
     /**

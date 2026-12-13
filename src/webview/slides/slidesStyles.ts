@@ -48,6 +48,7 @@ const SLIDES_CSS = `
     background: var(--vscode-editor-background);
     font-size: 12px;
     user-select: none;
+    overflow-x: auto;
 }
 .slides-toolbar button {
     font: inherit;
@@ -62,8 +63,24 @@ const SLIDES_CSS = `
     background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.16));
 }
 .slides-toolbar .slides-pageinfo {
-    min-width: 64px;
+    width: 48px;
+    min-width: 44px;
+    padding: 2px 5px;
+    border: 1px solid var(--vscode-input-border, var(--vscode-panel-border, rgba(128,128,128,.4)));
+    border-radius: 4px;
+    background: var(--vscode-input-background, transparent);
+    color: var(--vscode-input-foreground, var(--vscode-foreground));
+    font: inherit;
+    font-variant-numeric: tabular-nums;
     text-align: center;
+}
+.slides-page-control {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+.slides-page-total {
+    min-width: 34px;
     color: var(--vscode-descriptionForeground);
     font-variant-numeric: tabular-nums;
 }
@@ -71,6 +88,199 @@ const SLIDES_CSS = `
     color: var(--vscode-descriptionForeground);
 }
 .slides-toolbar .slides-spacer { flex: 1 1 auto; }
+.slides-menu-note {
+    max-width: 240px;
+    padding: 5px 9px;
+    color: var(--vscode-descriptionForeground);
+    font-size: 11px;
+    line-height: 1.4;
+}
+
+/* 总览：覆盖舞台的静态摘要层，不创建任何 mini-CM。 */
+.slides-overview {
+    position: absolute;
+    inset: 0;
+    z-index: 40;
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+    padding: 24px;
+    background: color-mix(in srgb, var(--vscode-editor-background) 82%, transparent);
+    backdrop-filter: blur(7px);
+}
+.slides-overview-panel {
+    display: flex;
+    flex-direction: column;
+    width: min(1100px, 100%);
+    min-height: 0;
+    border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.35));
+    border-radius: 12px;
+    background: var(--vscode-editorWidget-background, #252526);
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4);
+}
+.slides-overview-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,.22));
+}
+.slides-overview-head strong { font-size: 14px; }
+.slides-overview-head input {
+    flex: 1 1 auto;
+    min-width: 140px;
+    padding: 5px 8px;
+    border: 1px solid var(--vscode-input-border, rgba(128,128,128,.4));
+    border-radius: 5px;
+    background: var(--vscode-input-background, transparent);
+    color: var(--vscode-input-foreground, var(--vscode-foreground));
+    font: inherit;
+}
+.slides-overview-head button,
+.slides-rehearsal button {
+    font: inherit;
+    color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+    background: var(--vscode-button-secondaryBackground, transparent);
+    border: 1px solid var(--vscode-panel-border, rgba(128,128,128,.35));
+    border-radius: 5px;
+    padding: 4px 9px;
+    cursor: pointer;
+}
+.slides-overview-count {
+    color: var(--vscode-descriptionForeground);
+    font-variant-numeric: tabular-nums;
+}
+.slides-overview-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 10px;
+    overflow: auto;
+    padding: 12px;
+}
+.slides-overview-card {
+    display: grid;
+    grid-template-columns: 30px 1fr;
+    gap: 8px;
+    min-height: 104px;
+    padding: 10px;
+    border: 1px solid var(--vscode-panel-border, rgba(128,128,128,.3));
+    border-radius: 8px;
+    background: var(--vscode-sideBar-background, rgba(128,128,128,.05));
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+.slides-overview-card:hover,
+.slides-overview-card.active {
+    border-color: var(--vscode-focusBorder, #007acc);
+    background: var(--vscode-list-hoverBackground, rgba(128,128,128,.12));
+}
+.slides-overview-no {
+    color: var(--vscode-descriptionForeground);
+    font-size: 20px;
+    font-variant-numeric: tabular-nums;
+}
+.slides-overview-body {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+}
+.slides-overview-body strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.slides-overview-body > span {
+    display: -webkit-box;
+    overflow: hidden;
+    color: var(--vscode-descriptionForeground);
+    font-size: 11px;
+    line-height: 1.45;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+}
+.slides-overview-body small {
+    color: var(--vscode-descriptionForeground);
+    font-size: 10px;
+}
+.slides-overview-warn {
+    color: var(--vscode-editorWarning-foreground, #d7ba7d) !important;
+}
+
+/* 排练条：不遮挡舞台中央，讲稿过长时自身滚动。 */
+.slides-rehearsal {
+    position: absolute;
+    right: 18px;
+    bottom: 18px;
+    z-index: 35;
+    width: min(360px, calc(100% - 36px));
+    max-height: min(520px, calc(100% - 36px));
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    overflow: auto;
+    border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.35));
+    border-radius: 10px;
+    background: var(--vscode-editorWidget-background, #252526);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.35);
+    font-size: 12px;
+}
+.slides-rehearsal-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
+.slides-rehearsal-head strong { margin-right: auto; }
+.slides-rehearsal-head span {
+    color: var(--vscode-focusBorder, #007acc);
+    font-variant-numeric: tabular-nums;
+    font-size: 15px;
+}
+.slides-rehearsal-page {
+    color: var(--vscode-descriptionForeground);
+    font-size: 11px;
+}
+.slides-rehearsal-notes {
+    min-height: 80px;
+    max-height: 220px;
+    overflow: auto;
+    padding: 9px;
+    border-left: 3px solid var(--vscode-focusBorder, #007acc);
+    border-radius: 3px;
+    background: var(--vscode-textCodeBlock-background, rgba(128,128,128,.08));
+    line-height: 1.6;
+    white-space: normal;
+}
+.slides-rehearsal textarea {
+    min-height: 120px;
+    resize: vertical;
+    padding: 8px;
+    border: 1px solid var(--vscode-input-border, rgba(128,128,128,.4));
+    border-radius: 5px;
+    background: var(--vscode-input-background, transparent);
+    color: var(--vscode-input-foreground, var(--vscode-foreground));
+    font: inherit;
+    line-height: 1.55;
+}
+.slides-rehearsal-actions { display: flex; gap: 6px; }
+.slides-rehearsal-next {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding-top: 8px;
+    border-top: 1px solid var(--vscode-panel-border, rgba(128,128,128,.22));
+}
+.slides-rehearsal-next span,
+.slides-rehearsal-next small { color: var(--vscode-descriptionForeground); }
+
+/* 放映黑屏：连工具栏一起隐藏，画面全黑且不抢输入。 */
+#slides.slides-blackout { background: #000; }
+#slides.slides-blackout .slides-stage-wrap,
+#slides.slides-blackout .slides-toolbar { visibility: hidden; }
 
 .slides-stage-wrap {
     flex: 1 1 auto;
@@ -200,7 +410,20 @@ const SLIDES_CSS = `
 }
 #slides.slides-presenting .slides-layout,
 #slides.slides-presenting .slides-status { display: none; }
+#slides.slides-presenting [data-action="overview"],
+#slides.slides-presenting [data-action="layout"],
+#slides.slides-presenting [data-action="check"],
+#slides.slides-presenting [data-action="theme"],
+#slides.slides-presenting [data-action="frame"],
+#slides.slides-presenting [data-action="typography"],
+#slides.slides-presenting [data-action="rehearsal"],
+#slides.slides-presenting [data-action="fullscreen-start"],
+#slides.slides-presenting [data-action="export-pdf"],
+#slides.slides-presenting [data-action="rebuild"] { display: none; }
 #slides.slides-presenting .slides-stage-wrap { padding: 0; }
+#slides.slides-presenting .slide-block:hover,
+#slides.slides-presenting .slide-block:focus-within { outline: none; }
+#slides.slides-presenting .slide-block { cursor: default; }
 /* 放映时工具栏贴在底部，主题菜单得向上展开，否则会掉出屏幕 */
 #slides.slides-presenting .slides-theme-popover {
     top: auto;
@@ -411,11 +634,17 @@ const SLIDES_CSS = `
 .slide-page.layout-media .cm-md-image-wrapper { max-width: 100%; }
 .slide-block.kind-mermaid .cm-md-mermaid-wrapper { background: transparent !important; }
 /*
- * 宽度档位（±）只在正文 / 导图里生效：幻灯片按页面版式自己决定媒体大小，
- * 预览里调过的百分比（尤其超过 100% 的档位）在这里一律忽略，
- * 否则一张图就能把 16:9 页面撑破。
+ * 图片宽度：幻灯片忽略正文里手调的百分比，改由 fitImageWidths 按页面
+ * 可用高度挑一档（100 / 75 / 50 / 25%）。变量只写在图片自己的 wrapper
+ * 上，所以同页的 mermaid 仍然按满宽渲染。
  */
-.slide-block .cm-md-image-wrapper,
+.slide-block .cm-md-image-wrapper {
+    max-width: min(100%, var(--lwm-slide-image-width, 100%)) !important;
+}
+/*
+ * mermaid 仍按页面版式铺满可用宽度：图表缩得太小会看不清节点文字，
+ * 放不下时交给整页缩放兜底。
+ */
 .slide-block .cm-md-mermaid-wrapper {
     max-width: 100% !important;
 }
@@ -483,6 +712,69 @@ const SLIDES_CSS = `
 .slide-list-col { align-content: start; align-items: start; }
 .slide-list-col .col { justify-content: flex-start; }
 .slide-list-col .slide-block { width: 100%; }
+
+/* 图案浮在实际留白内，不参与装页、选区和点击命中。两侧淡出，避免矩形切边。 */
+.slide-end-pattern {
+    position: absolute;
+    left: 72px;
+    color: var(--deck-muted);
+    pointer-events: none;
+    user-select: none;
+    overflow: clip;
+    mask-image: linear-gradient(90deg, transparent, #000 13%, #000 88%, transparent);
+    print-color-adjust: exact;
+}
+.slide-end-pattern svg { display: block; }
+.slide-end-pattern path { vector-effect: non-scaling-stroke; }
+.slide-page:has(.slide-block:focus-within) .slide-end-pattern { display: none; }
+
+/* 页眉仅使用上方 56px 留白，避开细线框、半幅图片和溢出提示。 */
+.slide-running-head {
+    position: absolute;
+    left: 72px;
+    right: 72px;
+    top: 21px;
+    display: flex;
+    align-items: center;
+    color: var(--deck-muted);
+    font-size: 15px;
+    line-height: 20px;
+    letter-spacing: 0.025em;
+    pointer-events: none;
+    user-select: none;
+}
+.frame-rule .slide-running-head { top: 29px; }
+.slide-page:has(.overflow-badge) .slide-running-head { right: 180px; }
+.slide-page.layout-image-split .slide-running-head { right: calc(50% + 56px); }
+#slides.slides-hide-running-head .slide-running-head,
+.slide-running-head:empty { display: none; }
+.slide-running-head span {
+    position: relative;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.slide-running-head span + span { padding-left: 28px; }
+.slide-running-head span + span::before {
+    content: '';
+    position: absolute;
+    left: 10px;
+    top: 7px;
+    width: 6px;
+    height: 6px;
+    border-top: 1.5px solid var(--deck-muted);
+    border-right: 1.5px solid var(--deck-muted);
+    transform: rotate(45deg);
+    opacity: 0.65;
+}
+/* 优先给末级标题留出可读宽度，较长的上级标题先省略。 */
+.slide-running-head span:last-child {
+    flex-shrink: 0.35;
+    color: var(--deck-accent);
+    font-weight: 600;
+}
+.slide-running-head span:last-child:not(:first-child) { max-width: 60%; }
 .slide-footer {
     position: absolute;
     left: 72px;
@@ -522,8 +814,10 @@ const SLIDES_CSS = `
     display: flex;
     align-items: baseline;
     gap: 10px;
+    line-height: 32px;
 }
-.slide-cont-title span { font-size: 17px; }
+.slide-cont-label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.slide-cont-title span:last-child { flex: none; font-size: 17px; }
 .overflow-badge {
     position: absolute;
     right: 22px;
@@ -671,6 +965,13 @@ const SLIDES_CSS = `
     font-size: 17px;
     color: var(--deck-muted);
 }
+
+/* 投影档只调整真正影响远距离阅读的层级；主题和留白保持不变。 */
+#slides.slides-projection-type .cover-title { font-size: 64px; }
+#slides.slides-projection-type .cover-subtitle { font-size: 28px; }
+#slides.slides-projection-type .end-title { font-size: 56px; }
+#slides.slides-projection-type .slide-footer,
+#slides.slides-projection-type .slide-page-no { font-size: 15px; }
 
 /* =================================================================
  * deck 主题（页面 + 测量宿主 + 块编辑器的文字/代码颜色）

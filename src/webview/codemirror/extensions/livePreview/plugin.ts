@@ -78,12 +78,14 @@ import {
     lineForceEffect,
     livePreviewDisplayOnly,
     livePreviewInstanceField,
+    mapFoldedLines,
     mapForceRanges,
     patchLineForce,
     setSourceModeRange,
     sourceModeEffect,
     tableRemeasureEffect,
 } from './state.js';
+import { revealCodeFoldAtSelection } from './decor/codeFold.js';
 import { lineForcePlugin, nativeAnchoredMouseSelection } from './interaction/lineForce.js';
 import { tableHoverControls } from './table/tableHoverControls.js';
 import { createBaseThemeStyles } from './decor/styles.js';
@@ -321,11 +323,27 @@ export const livePreviewPlugin = ViewPlugin.fromClass(
             if (!needsRebuild(update) && !inlineGeometryChanged) return;
             const next = renderRange(update.view);
             // 视口还在上一轮的窗口里（只是滚了一点）：不用重建
+            //
+            // 但「折叠 / 源码模式 / 行级强制态」这类 effect 必须重建：它们
+            // 会改变行高，CodeMirror 因此也会报 viewportChanged，不能当成
+            // 单纯滚动。代码块整块收起就是典型：行数骤减、视口范围跟着跳，
+            // 若在这里提前返回，行装饰还停在折叠前的版本（末行圆角、
+            // 「还有 N 行」按钮、折叠态箭头都不会出现）。
+            const hasEffectRebuild = update.transactions.some((t) =>
+                t.effects.some(
+                    (e) =>
+                        e.is(foldToggleEffect) ||
+                        e.is(sourceModeEffect) ||
+                        e.is(lineForceEffect) ||
+                        e.is(tableRemeasureEffect)
+                )
+            );
             if (
                 update.viewportChanged &&
                 !inlineGeometryChanged &&
                 !update.docChanged &&
                 !update.selectionSet &&
+                !hasEffectRebuild &&
                 next.from >= this.window.from &&
                 next.to <= this.window.to
             ) {
@@ -492,14 +510,24 @@ function blockNeedsRebuild(tr: Transaction): boolean {
     const startState = tr.startState;
     const oldSel = startState.selection.main;
     const newSel = state.selection.main;
-    void oldSel;
-    void newSel;
 
     // 文档变化：先把行级强制区间映射到新坐标（StateField 一定会重建，
     // 但共享状态本身得保持准确）
-    if (tr.docChanged) mapForceRanges(state, tr.changes);
+    if (tr.docChanged) {
+        mapForceRanges(state, tr.changes);
+        // 标题 / 列表折叠的位置同样要跟着文档变化走（持久化也靠它保持准确）
+        mapFoldedLines(state, tr.changes);
+    }
     // 钉住行失去焦点：在这里清掉，下面 getSourceRange 才不会继续按钉住行算
     const exitedPinned = exitPinnedForceIfOutside(state, newSel.from, newSel.to);
+
+    // 光标 / 选区进入被折叠的代码行：自动展开那一段（否则会「看不见光标」）。
+    // 只在这里做一次：StateField 的 update 一定早于 ViewPlugin，
+    // ViewPlugin 那边通过「block 装饰集换过身份」感知到这次变化并补一遍。
+    const codeFoldRevealed =
+        newSel.from !== oldSel.from || newSel.to !== oldSel.to
+            ? revealCodeFoldAtSelection(state, newSel.from, newSel.to)
+            : false;
 
     // 源码区间变了（拖选范围变了、光标换了块）就得重算
     const oldFocused = getSourceRange(startState);
@@ -527,7 +555,8 @@ function blockNeedsRebuild(tr: Transaction): boolean {
         hasSourceModeToggle ||
         hasLineForceToggle ||
         hasTableRemeasure ||
-        exitedPinned
+        exitedPinned ||
+        codeFoldRevealed
     );
 }
 
@@ -601,6 +630,11 @@ function needsRebuild(update: ViewUpdate): boolean {
     );
     // Lezer 增量解析完成（大文件后台解析）也会换树
     const treeChanged = syntaxTree(startState) !== syntaxTree(state);
+    // block 装饰被 StateField 重建过（比如上面那次「进入折叠区自动展开」）：
+    // 窗口这一份必须跟着重算，否则刚露出来的行没有行装饰
+    const blockDecosChanged =
+        update.startState.field(livePreviewBlockDecorations, false) !==
+        update.state.field(livePreviewBlockDecorations, false);
     // 选区两端变了也要重建：被框选的格子高亮是跟着选区加的（见 collectTableDecorations）。
     // 只关心「有范围的选区」—— 光标在空选区里挪来挪去不必重算。
     const selChanged =
@@ -621,7 +655,8 @@ function needsRebuild(update: ViewUpdate): boolean {
         hasLineForceToggle ||
         hasTableRemeasure ||
         exitedSourceMode ||
-        exitedPinned
+        exitedPinned ||
+        blockDecosChanged
     );
 }
 

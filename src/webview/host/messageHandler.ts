@@ -39,6 +39,8 @@ import type {
     SystemFontsMessage,
 } from '../../shared/types.js';
 import type { SettingValue } from '../../shared/settings/index.js';
+import type { ReadingPosition } from '../../shared/readingPosition.js';
+import type { PersistentViewState } from '../../shared/viewState.js';
 import { MESSAGE_TYPES } from '../../shared/messageTypes.js';
 import { debounce, type Debounced } from '../../shared/utils.js';
 import { DEFAULT_CONFIG } from '../../shared/types.js';
@@ -104,7 +106,9 @@ export interface IWebviewMessageCallbacks {
         settings?: LiveWriteMdEditorSettings,
         mode?: import('../../shared/types.js').EditorMode,
         outlineWidth?: number,
-        allSettings?: Record<string, SettingValue>
+        allSettings?: Record<string, SettingValue>,
+        readingPosition?: ReadingPosition,
+        viewState?: PersistentViewState
     ) => void;
 
     /**
@@ -429,6 +433,8 @@ export class WebviewMessageHandler {
         outlineWidth?: number;
         outlinePanelWidth?: number;
         allSettings?: Record<string, SettingValue>;
+        readingPosition?: ReadingPosition;
+        viewState?: PersistentViewState;
     }): void {
         this.callbacks.onInit(
             message.content,
@@ -438,7 +444,9 @@ export class WebviewMessageHandler {
             message.settings,
             message.mode,
             message.outlineWidth ?? message.outlinePanelWidth,
-            message.allSettings
+            message.allSettings,
+            message.readingPosition,
+            message.viewState
         );
     }
 

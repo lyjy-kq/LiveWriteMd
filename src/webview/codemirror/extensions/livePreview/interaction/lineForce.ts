@@ -68,6 +68,10 @@ const WIDGET_OWN_EVENT_TARGETS = [
     '.cm-md-checkbox',
     '.cm-md-fold-arrow',
     '.cm-md-codeblock-copy',
+    '.cm-md-codeblock-fold-toggle',
+    '.cm-md-codeblock-more',
+    '.cm-md-codeblock-more-bar',
+    '.cm-md-codefold-toggle',
     '.cm-md-footnote-ref',
 ].join(',');
 

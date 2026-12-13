@@ -42,6 +42,7 @@ import {
 import { codeBlockSelectionPlugin } from '../codemirror/extensions/livePreview/decor/codeBlockSelection.js';
 import { headingNumberOverride } from '../codemirror/extensions/livePreview/headingPrefixes.js';
 import { listNumbersByLine } from '../codemirror/extensions/livePreview/listPrefixes.js';
+import { codeFoldLineOffset as codeFoldLineOffsetFacet } from '../codemirror/extensions/livePreview/state.js';
 import { tableEditBridge } from '../codemirror/extensions/livePreview/table/tableHoverControls.js';
 import { runTableCommand } from '../codemirror/extensions/livePreview/table/tableCommands.js';
 import {
@@ -135,6 +136,14 @@ export interface NodeDisplayOptions {
     theme: ThemeType;
     /** 代码块嵌套高亮语言表。 */
     codeLanguages?: readonly LanguageDescription[];
+    /**
+     * 代码块折叠使用的源文档行偏移（0-based 起始行）。
+     *
+     * 代码折叠状态由主编辑器与导图节点共享，mini-CM 必须知道自己的第 1 行
+     * 对应源文档的哪一行，折叠按钮才能读写同一份状态。
+     * 不传 = 这个节点不参与代码折叠（快捷卡片等局部小文档）。
+     */
+    codeFoldSourceLineOffset?: number;
     /**
      * 显示态（**非编辑会话**）文档被改动时回调，参数是去掉哨兵换行的源码。
      *
@@ -279,6 +288,10 @@ export function createNodeDisplay(options: NodeDisplayOptions): NodeDisplay {
     const extensions = [
         options.headingNumber === undefined ? [] : headingNumberOverride.of(options.headingNumber),
         options.listNumbers ? listNumbersByLine.of(options.listNumbers) : [],
+        // 代码块折叠按源文档行号共享：把节点首行的源行偏移告诉 live 扩展
+        options.codeFoldSourceLineOffset === undefined
+            ? []
+            : codeFoldLineOffsetFacet.of(options.codeFoldSourceLineOffset),
         // 只读显示：不可编辑（选区仍然可用，行内展开靠的就是选区）
         editableComp.of(EditorView.editable.of(false)),
         readOnlyComp.of(EditorState.readOnly.of(true)),

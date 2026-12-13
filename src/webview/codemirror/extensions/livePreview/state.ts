@@ -30,6 +30,20 @@ export const livePreviewDisplayOnly = Facet.define<boolean, boolean>({
     combine: (values) => values.some(Boolean),
 });
 
+/**
+ * 代码折叠使用的**源文档行偏移**（0-based 起始行）。
+ *
+ * 代码折叠状态是全文档共享的（按源文档 1-based 行号存），所以：
+ * - 主编辑器挂 `0`：本地行号就是源文档行号；
+ * - 导图节点的 mini-CM 挂节点首行的源行号：mini-CM 里第 1 行对应
+ *   `offset + 1`；
+ * - 不挂这个 facet = 该实例不参与代码折叠（快捷卡片等局部小文档，
+ *   否则它们会拿自己的局部行号去和正文行号撞车）。
+ */
+export const codeFoldLineOffset = Facet.define<number, number | null>({
+    combine: (values) => (values.length > 0 ? values[0] : null),
+});
+
 // =============================================================================
 // 实例状态（按 EditorState 隔离）
 // =============================================================================
@@ -376,6 +390,153 @@ export const tableRemeasureEffect = StateEffect.define<null>();
  */
 export function foldedLinesOf(state: EditorState): Set<number> {
     return instanceOf(state).foldedLines;
+}
+
+/**
+ * 文档变化后把标题 / 列表折叠的行首位置映射到新坐标。
+ *
+ * 和 {@link mapForceRanges} 一样由 plugin.ts 在 docChanged 时调用：
+ * 在折叠块前面增删行之后，折叠还能跟住同一行，持久化保存的行号也不会漂。
+ *
+ * @param state - 事务后的编辑器状态（实例隔离）
+ * @param changes - 当前事务的 change 描述
+ */
+export function mapFoldedLines(state: EditorState, changes: ChangeDesc): void {
+    const inst = instanceOf(state);
+    if (inst.foldedLines.size === 0) return;
+    const next = new Set<number>();
+    for (const from of inst.foldedLines) {
+        // 折叠行被整体删掉时会塌到同一位置；归一化到新行首
+        next.add(state.doc.lineAt(changes.mapPos(from, -1)).from);
+    }
+    inst.foldedLines = next;
+}
+
+/** 标题 / 列表折叠集合变化时的回调（宿主用来持久化视图状态）。 */
+let foldLinesChangeListener: (() => void) | null = null;
+
+/**
+ * 注册标题 / 列表折叠变化监听。
+ *
+ * 只保留一个监听者：webview 宿主在启动时注册一次，用于把折叠状态写回
+ * 扩展侧的 workspaceState。
+ *
+ * @param listener - 变化回调；传 null 取消
+ */
+export function setFoldLinesChangeListener(
+    listener: (() => void) | null
+): void {
+    foldLinesChangeListener = listener;
+}
+
+/** 通知标题 / 列表折叠集合已变化。 */
+export function notifyFoldLinesChanged(): void {
+    foldLinesChangeListener?.();
+}
+
+// =============================================================================
+// Code Fold State
+// =============================================================================
+
+/**
+ * 代码折叠的共享状态（**整篇文档一份**，跨编辑器实例共用）。
+ *
+ * 为什么不再放在实例状态里：实时 / 阅读 / 源码用的是同一个主编辑器，
+ * 但导图模式每个节点是独立 mini-CM。折叠状态挂在某个实例上时，切到导图
+ * 就整份丢失、节点里也没法展开。这里统一按**源文档 1-based 行号**记录：
+ *
+ * - `collapsed`：整块收起的代码块围栏行号；
+ * - `folded`：块内结构化折叠，起始行号 → 被隐藏的末行行号。
+ *
+ * 行号由主编辑器在文档变化时统一映射（见 {@link mapCodeFoldState}）；
+ * mini-CM 通过 `codeFoldLineOffset` 把自己的局部行号换算成源文档行号。
+ */
+export interface CodeFoldStore {
+    /** 整块收起的围栏行号（1-based，源文档）。 */
+    collapsed: Set<number>;
+    /** 块内折叠：起始行号 → 被隐藏的末行行号（1-based，源文档）。 */
+    folded: Map<number, number>;
+}
+
+/** 全局共享的折叠状态（同一 webview 内所有编辑器实例共用）。 */
+export const codeFoldStore: CodeFoldStore = {
+    collapsed: new Set<number>(),
+    folded: new Map<number, number>(),
+};
+
+/** 代码块折叠状态变化时的回调（宿主用来持久化视图状态）。 */
+let codeFoldStoreChangeListener: (() => void) | null = null;
+
+/** 注册代码块折叠状态变化监听（webview 宿主启动时注册一次）。 */
+export function setCodeFoldStoreChangeListener(
+    listener: (() => void) | null
+): void {
+    codeFoldStoreChangeListener = listener;
+}
+
+/** 通知代码块折叠状态已变化。 */
+export function notifyCodeFoldStoreChanged(): void {
+    codeFoldStoreChangeListener?.();
+}
+
+/** 取当前编辑器对应的源文档行偏移；null 表示该实例不参与代码折叠。 */
+export function codeFoldOffsetOf(state: EditorState): number | null {
+    return state.facet(codeFoldLineOffset);
+}
+
+/**
+ * 文档变化后把共享折叠状态的行号映射到新位置。
+ *
+ * 只有主编辑器（权威实例）调用。做法是把旧行首位置经 changes 映射到新文档，
+ * 再取新行号 —— 这样在代码块前面增删行、或在块内编辑时，折叠都还能
+ * 跟住同一个块。
+ *
+ * @param startState - 事务前的编辑器状态（旧文档）
+ * @param state - 事务后的编辑器状态（实例隔离）
+ * @param changes - 当前事务的 change 描述（tr.changes）
+ */
+export function mapCodeFoldState(
+    startState: EditorState,
+    state: EditorState,
+    changes: ChangeDesc
+): void {
+    // 整篇替换（重新加载 / 换文档）：旧行号和新文档没有对应关系，
+    // 直接清空，避免把折叠误落到新文件的某一行上。
+    let replacedWholeDoc = false;
+    changes.iterChangedRanges((fromA, toA) => {
+        if (fromA === 0 && toA === startState.doc.length) replacedWholeDoc = true;
+    });
+    if (replacedWholeDoc) {
+        codeFoldStore.collapsed.clear();
+        codeFoldStore.folded.clear();
+        return;
+    }
+
+    /** 把旧文档的一个行号映射到新文档的行号。 */
+    const mapLine = (lineNumber: number, side: -1 | 1): number => {
+        const clamped = Math.max(
+            1,
+            Math.min(lineNumber, startState.doc.lines)
+        );
+        const mapped = changes.mapPos(startState.doc.line(clamped).from, side);
+        return state.doc.lineAt(mapped).number;
+    };
+
+    // 整块收起
+    const collapsed = new Set<number>();
+    for (const line of codeFoldStore.collapsed) {
+        collapsed.add(mapLine(line, -1));
+    }
+    codeFoldStore.collapsed = collapsed;
+
+    // 块内折叠：起点向左贴、终点向右贴；终点塌到起点之前说明整段被删掉了
+    const folded = new Map<number, number>();
+    for (const [fromLine, toLine] of codeFoldStore.folded) {
+        const mappedFrom = mapLine(fromLine, -1);
+        const mappedTo = mapLine(toLine, 1);
+        if (mappedTo > mappedFrom) folded.set(mappedFrom, mappedTo);
+    }
+    codeFoldStore.folded = folded;
 }
 
 // =============================================================================

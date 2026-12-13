@@ -18,7 +18,12 @@ import { ensureTokenColorCss, liveWriteMdTokenHighlight } from './decor/tokenCol
 import { autoPairBrackets } from './inline/autoPair.js';
 import { lineForcePlugin, nativeAnchoredMouseSelection } from './interaction/lineForce.js';
 import { scrollPreserverExtension } from './interaction/scrollHack.js';
-import { livePreviewDisplayOnly, livePreviewInstanceField } from './state.js';
+import {
+    codeFoldLineOffset,
+    livePreviewDisplayOnly,
+    livePreviewInstanceField,
+} from './state.js';
+import { codeFoldSyncPlugin } from './decor/codeFold.js';
 import { tableCellSelection } from './table/tableCellSelection.js';
 import { tableHoverControls } from './table/tableHoverControls.js';
 import { tableCompositionHandler, tablePipeEscaper, tableSourceModeHandler } from './table/tableLocate.js';
@@ -59,6 +64,10 @@ export function createLivePreviewExtension(): Extension[] {
         // 同一套扩展挂多个 EditorView（主编辑器 + 导图 mini-CM）时互不串扰。
         // 必须排最前：后续插件的读写都经 state.field(livePreviewInstanceField)
         livePreviewInstanceField,
+        // 代码折叠：主编辑器是行号权威（offset 0）；共享状态变化时
+        // 同步通知所有编辑器（导图节点等）
+        codeFoldLineOffset.of(0),
+        codeFoldSyncPlugin,
         scrollPreserverExtension,
         // block 装饰必须由 StateField 提供（CodeMirror 的硬限制）
         livePreviewBlockDecorations,
@@ -267,6 +276,8 @@ export function createLivePreviewDisplayExtension(): Extension[] {
     return [
         // 实例状态字段（装饰管线依赖，见 createLivePreviewExtension）
         livePreviewInstanceField,
+        // 代码折叠跨实例同步：mini-CM 的源行偏移由 createNodeDisplay 注入
+        codeFoldSyncPlugin,
         // 只读显示实例标记：mini-CM 是节点级小文档，内链断链判定等
         // 需要全文档上下文的功能据此关闭（见 state.ts）
         livePreviewDisplayOnly.of(true),

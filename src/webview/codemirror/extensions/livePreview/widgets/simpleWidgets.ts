@@ -7,7 +7,7 @@
 import { measureBulletYCorrection } from '../measure/bulletAlign.js';
 import { renderInlineMarkdown } from '../inline/inlineEngine.js';
 import { applySafeFontStyles } from '../measure/sourceParse.js';
-import { copyToClipboard, foldToggleEffect, foldedLinesOf, rememberWidgetHeight, widgetHeightCache } from '../state.js';
+import { copyToClipboard, foldToggleEffect, foldedLinesOf, notifyFoldLinesChanged, rememberWidgetHeight, widgetHeightCache } from '../state.js';
 import { measureBulletWidth, measureTextIn } from '../measure/textMeasure.js';
 import type { MeasureEnv } from '../measure/textMeasure.js';
 import { Transaction } from '@codemirror/state';
@@ -220,6 +220,7 @@ export class GutterFoldWidget extends WidgetType {
                 folded.add(lineFrom);
             }
             view.dispatch({ effects: foldToggleEffect.of(null) });
+            notifyFoldLinesChanged();
         });
         return root;
     }

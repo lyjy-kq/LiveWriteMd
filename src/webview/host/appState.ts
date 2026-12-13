@@ -31,9 +31,39 @@ import type { EditorMode } from '../editing/editorContextMenu.js';
 import { formatMarkdownLayout, type LayoutRange } from '../editing/markdownLayout.js';
 import { ctx } from './webviewContext.js';
 import { sendLog } from './logForward.js';
+import {
+    flushReadingPositionSave,
+    restoreReadingPosition,
+} from './readingPosition.js';
+import {
+    flushViewStateSave,
+    reapplyHeadingFolds,
+    scheduleViewStateSave,
+    seedMindMapViewState,
+} from './viewState.js';
 
 // 图形模式的编辑先按原坐标回写。切回 live 时再整理，避免打乱后续节点或块的行区间。
 const pendingLayout = new WeakMap<EditorView, { doc: Text; ranges: LayoutRange[] }>();
+
+/**
+ * 过滤掉已经失效的排版区间。
+ *
+ * 正常路径下区间都应落在文档内；这里保留兜底，避免任何一个历史坐标
+ * 越界后把后续 `mapPos` / `doc.lineAt` 直接炸掉。排版范围只是“切回
+ * live 时整理哪几行”的提示，丢一条不影响文档回写本身。
+ */
+function validLayoutRanges(
+    ranges: readonly LayoutRange[],
+    docLength: number
+): LayoutRange[] {
+    return ranges.filter(
+        (range) =>
+            range.from >= 0 &&
+            range.to >= range.from &&
+            range.from <= docLength &&
+            range.to <= docLength
+    );
+}
 
 function formatVisualEditsOnReturn(enabled: boolean, line: number | null): number | null {
     const view = ctx.editor?.getView();
@@ -42,8 +72,10 @@ function formatVisualEditsOnReturn(enabled: boolean, line: number | null): numbe
     pendingLayout.delete(view);
     if (pending?.doc !== view.state.doc) return line;
 
+    const ranges = validLayoutRanges(pending.ranges, view.state.doc.length);
+    if (ranges.length === 0) return line;
     const anchor = line === null ? null : view.state.doc.line(Math.min(line + 1, view.state.doc.lines)).from;
-    const changes = formatMarkdownLayout(view, pending.ranges);
+    const changes = formatMarkdownLayout(view, ranges);
     if (!changes) return line;
     ctx.debouncedSendContentChange.flush();
     return anchor === null ? null : view.state.doc.lineAt(changes.mapPos(anchor, 1)).number - 1;
@@ -134,6 +166,13 @@ export function applyDocumentEdit(
     newFullText: string,
     source: 'mindmap' | 'slides' | 'live' = 'mindmap'
 ): void {
+    // CodeMirror 创建文档时会把 CRLF / CR 统一归一成 LF。图形模式产出的
+    // 全文若仍带着 `\r`，用原始字符串算出的公共前后缀和区间结尾会落在
+    // CM 的真实文档长度之外；第一次 dispatch 看似成功（CM 自己吞掉了
+    // `\r`），下一次编辑再 map 这些旧坐标就会抛
+    // `RangeError: Position N is out of range for changeset of length M`。
+    // 所以进入统一回写入口先做同样的归一化，保证这里的下标和 CM 一致。
+    const targetText = newFullText.replace(/\r\n?/g, '\n');
     const view = ctx.editor?.getView();
     if (!view) {
         // CM 还没就绪 / 正在 INIT 重建：不能把改动丢掉，直接把全文发扩展侧。
@@ -143,29 +182,29 @@ export function applyDocumentEdit(
             'WARN',
             `${source} edit: CodeMirror view is not ready, sending content directly`
         );
-        ctx.debouncedSendContentChange(newFullText);
+        ctx.debouncedSendContentChange(targetText);
         ctx.debouncedSendContentChange.flush();
         return;
     }
     const oldText = view.state.doc.toString();
-    if (oldText === newFullText) return;
+    if (oldText === targetText) return;
     // 不再全量替换：拖动一次通常只动一小块，算出公共前后缀后只替换中间。
     // 全量 dispatch 会让隐藏的 CM 重建整篇语法树/块装饰，文档大时拖动
     // 松手会明显卡一下；最小变更把这块成本压到与改动块同量级。
     let start = 0;
-    const minLength = Math.min(oldText.length, newFullText.length);
+    const minLength = Math.min(oldText.length, targetText.length);
     while (
         start < minLength &&
-        oldText.charCodeAt(start) === newFullText.charCodeAt(start)
+        oldText.charCodeAt(start) === targetText.charCodeAt(start)
     ) {
         start += 1;
     }
     let oldEnd = oldText.length;
-    let newEnd = newFullText.length;
+    let newEnd = targetText.length;
     while (
         oldEnd > start &&
         newEnd > start &&
-        oldText.charCodeAt(oldEnd - 1) === newFullText.charCodeAt(newEnd - 1)
+        oldText.charCodeAt(oldEnd - 1) === targetText.charCodeAt(newEnd - 1)
     ) {
         oldEnd -= 1;
         newEnd -= 1;
@@ -174,15 +213,19 @@ export function applyDocumentEdit(
         changes: {
             from: start,
             to: oldEnd,
-            insert: newFullText.slice(start, newEnd),
+            insert: targetText.slice(start, newEnd),
         },
     });
     if (source !== 'live') {
         const pending = pendingLayout.get(view);
-        const ranges = pending?.doc === view.state.doc ? pending.ranges.map((range) => ({
+        const previousRanges =
+            pending?.doc === view.state.doc
+                ? validLayoutRanges(pending.ranges, oldText.length)
+                : [];
+        const ranges = previousRanges.map((range) => ({
             from: edit.changes.mapPos(range.from, -1),
             to: edit.changes.mapPos(range.to, 1),
-        })) : [];
+        }));
         ranges.push({ from: start, to: newEnd });
         pendingLayout.set(view, { doc: edit.newDoc, ranges });
     }
@@ -734,8 +777,9 @@ function insertPlainBlock(
  *
  * - Ctrl/Cmd+S 且正在编辑卡片：先提交卡片再强制落盘（与导图 onSave 一致）；
  *   没在编辑卡片时不拦截，交给 VS Code / 幻灯片正常保存；
- * - Delete / Ctrl+C/X/V：卡片被选中时焦点往往还留在正文里（卡片
- *   pointerdown 被 preventDefault），这里转发给卡片栏，和导图的分流一致；
+ * - Delete / Ctrl+C/X/V：只在焦点不在正文 / 幻灯片块编辑器里时转发给
+ *   卡片栏；焦点在 .cm-editor 里时全部留给编辑器（否则 Ctrl+V 会被
+ *   卡片栏截走，把剪贴板内容插成新卡片）；
  * - 幻灯片：卡片只选中时，翻页键 / 换主题键会被幻灯片抢走，这里吞掉。
  */
 function onQuickCardsKeyDown(event: KeyboardEvent): void {
@@ -743,14 +787,17 @@ function onQuickCardsKeyDown(event: KeyboardEvent): void {
     const rail = host?.rail;
     if (!host || !rail) return;
     const target = event.target instanceof Element ? event.target : null;
-    // 幻灯片块编辑器优先：块编辑中（焦点在幻灯片块的 mini-CM 里）不抢键。
-    // 卡片选中态不可能与块编辑同时存在（点卡片会先让块编辑器失焦提交），
-    // 这里只防极端时序。卡片自己的 mini-CM 在卡片栏内，不受这条影响。
-    if (
-        host.mode === 'slides' &&
-        target?.closest('.cm-editor') &&
-        !target.closest('.lwm-qcards')
-    ) {
+    const inRail = !!target?.closest('.lwm-qcards');
+    const inEditor = !!target?.closest('.cm-editor');
+    // 焦点在正文 / 幻灯片块的 CodeMirror 里（且不在卡片栏自己的 mini-CM 内）
+    // 时，剪贴板与删除键必须交给编辑器。
+    //
+    // 卡片 pointerdown 会 preventDefault，选中卡片后焦点经常还留在正文；
+    // 旧实现据此在全局 keydown 里把 Ctrl+V / Delete 转发给卡片栏。结果
+    // 用户在代码块里按 Ctrl+V 时，剪贴板内容被当成一张新卡片插进文档
+    // （卡片靠近文首时看起来就是「粘贴到了文件顶部」），多按几次就叠出
+    // n 份。卡片自己的 mini-CM 在 .lwm-qcards 里，不受这条影响。
+    if (inEditor && !inRail) {
         return;
     }
     if ((event.ctrlKey || event.metaKey) && !event.altKey) {
@@ -768,10 +815,7 @@ function onQuickCardsKeyDown(event: KeyboardEvent): void {
     }
     // 焦点在设置面板 / 大纲 / 工具栏按钮等控件上时，卡片快捷键与后面的
     // 翻页吞键都不能生效（设置搜索框里的空格 / t / 方向键要能正常输入）。
-    // 主编辑器与幻灯片块编辑器的 .cm-editor 不在此列，保留「卡片已选中、
-    // 焦点还在正文里」的分流。
-    const inRail = !!target?.closest('.lwm-qcards');
-    const inEditor = !!target?.closest('.cm-editor');
+    // 正文 / 幻灯片块编辑器已在上面直接放行；这里只兜底其余交互控件。
     if (
         !inRail &&
         !inEditor &&
@@ -856,9 +900,18 @@ export async function enterMindmapMode(): Promise<void> {
             // 右键菜单「切换模式」：走编辑器标题栏同一条 editorAction: setMode，
             // 扩展侧统一维护 editorModeMap / rememberLastMode / setContext
             onSwitchMode: (mode) => ctx.messageSender.sendEditorAction('setMode', mode),
+            // 节点展开 / 收起状态变化：防抖写回 workspaceState
+            onViewStateChange: scheduleViewStateSave,
         });
+        // 首次创建导图实例：播种上次关闭时保存的展开状态
+        const seededViewState = seedMindMapViewState(ctx.mindmapApp);
         ctx.mindmapApp.setTheme(ctx.currentTheme);
         ctx.mindmapApp.setSettings(readMindmapSettings());
+        // 播种了持久化展开状态时，别让「默认展开层级」的首次激活把用户
+        // 上次的展开状态又覆盖回默认值（尺寸刷新照常保留）
+        if (seededViewState && ctx.mindmapApp.pendingSettingsRefresh) {
+            ctx.mindmapApp.pendingSettingsRefresh.expand = false;
+        }
     }
     if (ctx.editor && ctx.editor.isReady()) {
         ctx.mindmapApp.setDocument(ctx.editor.getContent(), ctx.mindmapFileName);
@@ -956,6 +1009,19 @@ export async function enterSlidesMode(): Promise<void> {
                     fontSize,
                 });
             },
+            onExportPdf: (content) => {
+                ctx.vscode.postMessage({
+                    type: MESSAGE_TYPES.SLIDES_EXPORT_PDF,
+                    content,
+                });
+            },
+            onRevealSource: (line0) => {
+                void applyEditorMode('live').then(() => {
+                    requestAnimationFrame(() => {
+                        ctx.editor?.revealLine(line0 + 1);
+                    });
+                });
+            },
             // 右键菜单「切换模式」：与标题栏同一条 editorAction: setMode
             onSwitchMode: (mode) => ctx.messageSender.sendEditorAction('setMode', mode),
         });
@@ -1016,6 +1082,15 @@ export function leaveSlidesMode(formatLayout = false): void {
 export async function applyEditorMode(mode: EditorMode): Promise<void> {
     const previousMode = ctx.currentEditorMode;
     ctx.currentEditorMode = mode;
+    // 切模式会改行高 / 折行：先把当前阅读位置落盘，再看文本三模式
+    // 之间是否需要把同一个 anchor 带过去。
+    flushReadingPositionSave();
+    // 模式切换会重配 live 扩展（实例折叠集合随之重建）：先把视图状态
+    // 缓存好，切回实时 / 阅读后再补回标题折叠
+    flushViewStateSave();
+    const readingPosition = ctx.editor?.isReady()
+        ? ctx.editor.getReadingPosition()
+        : null;
     // 切模式会隐藏 / 重建当前编辑器，旧选区坐标与宿主视图都失效：
     // 浮动工具栏先收起，新模式下重新选字才会再出现
     ctx.selectionToolbar?.hide();
@@ -1041,7 +1116,9 @@ export async function applyEditorMode(mode: EditorMode): Promise<void> {
     leaveMindmapMode(returningToLive && previousMode === 'mindmap');
     if (ctx.editor && ctx.editor.isReady()) {
         if (!returningToLive) ctx.editor.setMode(mode);
-        // 三个文本模式互切：永远回到最近一次光标 / 鼠标位置。
+        // 回到 live / viewer：把缓存里的标题 / 列表折叠补回新实例
+        if (mode === 'live' || mode === 'viewer') reapplyHeadingFolds();
+        // 三个文本模式互切：用同一份阅读锚点（视口顶部）回到原处。
         // 切出 / 切入导图、幻灯片时不插手 —— 它们有自己的位置恢复逻辑。
         // setMode 重配了装饰，行高与折行都会变，等一帧重新测量后再滚，
         // 否则滚到的是旧布局的行位置。
@@ -1052,12 +1129,17 @@ export async function applyEditorMode(mode: EditorMode): Promise<void> {
             isTextMode(previousMode) &&
             isTextMode(mode)
         ) {
-            const line = ctx.editor.getCurrentLine();
-            requestAnimationFrame(() => {
-                const view = ctx.editor?.getView();
-                view?.requestMeasure();
-                ctx.editor?.revealLine(line);
-            });
+            if (readingPosition) {
+                restoreReadingPosition(readingPosition);
+            } else {
+                // 极端兜底：拿不到锚点时沿用旧行为，回到光标行。
+                const line = ctx.editor.getCurrentLine();
+                requestAnimationFrame(() => {
+                    const view = ctx.editor?.getView();
+                    view?.requestMeasure();
+                    ctx.editor?.revealLine(line);
+                });
+            }
         }
     }
     // live 补建 / 显示；viewer / source 保持收起

@@ -291,25 +291,30 @@ export const TEXT_STYLES = {
             fontSize: `var(--livewritemd-inline-code-scale, ${INLINE_CODE_FONT_EM}em)`,
             lineHeight: '1',
             fontWeight: 'var(--livewritemd-font-weight, 400)',
-            // 底色 / 文字色优先跟随 VS Code 主题的 textPreformat 配色：
-            // - 主题定义了 --vscode-textPreformat-background /
-            //   --vscode-textPreformat-foreground 时直接用，换任何主题都协调；
+            // 底色仍跟随 VS Code 主题的 textPreformat 配色：
+            // - 主题定义了 --vscode-textPreformat-background 时直接用；
             // - 主题没定义时用中性半透明灰兜底（深浅两套各有一档），
             //   不再出现「深色一块明显中灰、浅色几乎看不见」的偏差；
-            // - 用户在设置里自定义时，--livewritemd-inline-code-* 会覆盖主题色；
-            //   自定义底色在 settingsState 写入变量时已经掺过 50% 透明，
-            //   这里不再 mix，避免把主题色二次淡化；
-            // - 形状（padding / 圆角 / 行高）保持不变。
+            // - 用户在设置里自定义时 --livewritemd-inline-code-background
+            //   会覆盖主题色；自定义底色写入变量时已经掺过 50% 透明，
+            //   这里不再 mix，避免把主题色二次淡化。
+            //
+            // 文字色**默认与代码块一致**：两边都读 --livewritemd-code-text-color
+            // （见下面 .cm-md-codeblock），默认值 inherit 即继承正文 / 引用等
+            // 上下文颜色。不再用 --vscode-textPreformat-foreground —— 那个值在
+            // 多数主题里是偏黄 / 偏橙的高亮色，会让行内代码和代码块文字明显
+            // 两种颜色。用户设置 inlineCodeColor 时仍由
+            // --livewritemd-inline-code-color 优先。
             backgroundColor:
                 'var(--livewritemd-inline-code-background, var(--vscode-textPreformat-background, rgba(127, 127, 127, 0.16)))',
             padding: `2px ${INLINE_CODE_PADDING_PX}px`,
             borderRadius: '4px',
-            color: 'var(--livewritemd-inline-code-color, var(--vscode-textPreformat-foreground, inherit))',
+            color: 'var(--livewritemd-inline-code-color, var(--livewritemd-code-text-color, inherit))',
         },
         '&light .cm-md-code': {
             backgroundColor:
                 'var(--livewritemd-inline-code-background, var(--vscode-textPreformat-background, rgba(0, 0, 0, 0.055)))',
-            color: 'var(--livewritemd-inline-code-color, var(--vscode-textPreformat-foreground, inherit))',
+            color: 'var(--livewritemd-inline-code-color, var(--livewritemd-code-text-color, inherit))',
         },
 
         // 被 widget 顶替掉的源码（行内公式、单元格复选框）：压 0 宽藏起来，
@@ -423,7 +428,9 @@ export const TEXT_STYLES = {
             fontSize: 'inherit',
             fontWeight: 'inherit',
             lineHeight: 'inherit',
-            color: 'inherit',
+            // 与行内代码共用 --livewritemd-code-text-color：默认 inherit，
+            // 也就是跟随正文 / 引用等上下文颜色，两种代码形态默认同色。
+            color: 'var(--livewritemd-code-text-color, inherit)',
             backgroundColor:
                 'var(--livewritemd-codeblock-background, var(--vscode-textCodeBlock-background, rgba(128,128,128,0.08)))',
             // 四条边线一律**不用 border**、改用 inset 阴影，原因见下面 first/last 的说明：
@@ -509,6 +516,149 @@ export const TEXT_STYLES = {
             backgroundColor: 'rgba(255, 255, 255, 0.12)',
             color: '#d4d4d4',
             borderColor: 'rgba(255, 255, 255, 0.24)',
+        },
+
+        // =================================================================
+        // Code block folding
+        // =================================================================
+        // 围栏行右上角的「整块收起 / 展开」小箭头：和复制按钮一起 float:right，
+        // 复制按钮先出现（更靠右），箭头排在它左边。默认常显但颜色很淡，
+        // 悬停变亮 —— 折叠是辅助操作，不该抢代码的视觉重心。
+        '.cm-md-codeblock-fold-toggle': {
+            float: 'right',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: '1.4em',
+            height: '1.4em',
+            marginTop: '0.02em',
+            marginRight: '0.35em',
+            borderRadius: '999px',
+            color: 'var(--vscode-descriptionForeground, #8b93a1)',
+            cursor: 'pointer',
+            userSelect: 'none',
+            opacity: '0.7',
+            transition:
+                'background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease',
+        },
+        '.cm-md-codeblock-fold-toggle:hover': {
+            backgroundColor: 'rgba(128, 128, 128, 0.18)',
+            color: 'var(--vscode-editor-foreground, #d4d4d4)',
+            opacity: '1',
+        },
+        '.cm-md-codeblock-fold-toggle svg': {
+            transition: 'transform 0.15s ease',
+        },
+        // 收起态：箭头朝右（和列表 / 标题折叠的方向感一致）
+        '.cm-md-codeblock-fold-toggle.is-folded svg': {
+            transform: 'rotate(-90deg)',
+        },
+        '&light .cm-md-codeblock-fold-toggle': {
+            color: 'rgba(25, 30, 40, 0.55)',
+        },
+        '&light .cm-md-codeblock-fold-toggle:hover': {
+            backgroundColor: 'rgba(0, 0, 0, 0.07)',
+            color: 'rgba(25, 30, 40, 0.85)',
+        },
+
+        // 收起态隐藏区替换成的「折叠 N 行」横条。
+        // 块级横条独占一整行、宽度就是代码块内部宽度：不会和代码文字
+        // 抢位置，长文案也只会被截断，不会顶出圆角背景。
+        '.cm-md-codeblock-more-bar': {
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'flex-end',
+            gap: '0.4em',
+            boxSizing: 'border-box',
+            minHeight: '1.7em',
+            padding: '0.12em 0.9em 0.2em',
+            // 与代码行共用一套底色 / 边线变量，视觉上仍是同一个代码块
+            '--cm-codeblock-edge':
+                'var(--livewritemd-codeblock-edge, rgba(255, 255, 255, 0.12))',
+            backgroundColor:
+                'var(--livewritemd-codeblock-background, var(--vscode-textCodeBlock-background, rgba(128,128,128,0.08)))',
+            boxShadow:
+                'inset 1px 0 0 var(--cm-codeblock-edge), inset -1px 0 0 var(--cm-codeblock-edge), inset 0 -1px 0 var(--cm-codeblock-edge)',
+            borderBottomLeftRadius: '12px',
+            borderBottomRightRadius: '12px',
+            color: 'var(--vscode-descriptionForeground, #8b93a1)',
+            fontSize: '0.75em',
+            lineHeight: '1.6',
+            cursor: 'pointer',
+            userSelect: 'none',
+            whiteSpace: 'nowrap',
+            transition:
+                'background-color 0.15s ease, color 0.15s ease',
+        },
+        '&light .cm-md-codeblock-more-bar': {
+            '--cm-codeblock-edge':
+                'var(--livewritemd-codeblock-edge, rgba(0, 0, 0, 0.1))',
+            backgroundColor:
+                'var(--livewritemd-codeblock-background, var(--vscode-textCodeBlock-background, rgba(0, 0, 0, 0.035)))',
+        },
+        '.cm-md-codeblock-more-bar:hover': {
+            color: 'var(--livewritemd-accent, #4fc1ff)',
+            backgroundColor: 'rgba(79, 193, 255, 0.1)',
+        },
+        '&light .cm-md-codeblock-more-bar:hover': {
+            color: 'var(--livewritemd-accent, #0969da)',
+            backgroundColor: 'rgba(9, 105, 218, 0.08)',
+        },
+        '.cm-md-codeblock-more-label': {
+            display: 'block',
+            minWidth: '0',
+            maxWidth: '100%',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+        },
+
+        // 代码行末尾的结构折叠箭头：平时透明，悬停这一行才显形；
+        // 折叠后常驻并带「N 行」计数，一眼能看出这里收了多少行。
+        '.cm-md-codefold-toggle': {
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '2px',
+            marginLeft: '1em',
+            padding: '0 0.35em',
+            borderRadius: '6px',
+            fontSize: '0.78em',
+            lineHeight: '1.4',
+            color: 'var(--livewritemd-fold-color, var(--livewritemd-accent, #4fc1ff))',
+            opacity: '0',
+            cursor: 'pointer',
+            userSelect: 'none',
+            whiteSpace: 'nowrap',
+            // 「N 行」放不下时缩成「N」，不让文字顶出胶囊底
+            maxWidth: '7em',
+            overflow: 'hidden',
+            verticalAlign: 'baseline',
+            transition:
+                'opacity 0.15s ease, background-color 0.15s ease',
+        },
+        '.cm-line:hover > .cm-md-codefold-toggle': {
+            opacity: '0.55',
+        },
+        '.cm-md-codefold-toggle:hover': {
+            opacity: '1',
+            backgroundColor: 'rgba(128, 128, 128, 0.16)',
+        },
+        '.cm-md-codefold-toggle.is-folded': {
+            opacity: '0.85',
+        },
+        '.cm-md-codefold-toggle svg': {
+            transition: 'transform 0.15s ease',
+        },
+        '.cm-md-codefold-toggle.is-folded svg': {
+            transform: 'rotate(-90deg)',
+        },
+        '.cm-md-codefold-count': {
+            fontSize: '0.95em',
+            display: 'block',
+            minWidth: '0',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
         },
 
 };

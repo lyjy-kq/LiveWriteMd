@@ -115,7 +115,7 @@ export function findBrowserExecutable(): string | null {
  * @param headlessFlag - 无头模式参数，新版用 --headless=new，失败时会退回 --headless
  * @returns 打印成功返回 true；进程异常退出或没产出文件时返回 false
  */
-async function runBrowserPrint(
+export async function runBrowserPrint(
     browserPath: string,
     htmlPath: string,
     pdfPath: string,

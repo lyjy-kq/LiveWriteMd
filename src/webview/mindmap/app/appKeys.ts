@@ -10,6 +10,7 @@ import type { MindMapApp } from '../mindmapApp.js';
 import { toggleBold, toggleInlineCode, toggleItalic } from '../../codemirror/extensions/keymap.js';
 import { canAddSibling } from '../edit/add.js';
 import { isMediaKind } from '.././edit/rename.js';
+import { pasteTextIntoEditSession } from './appEditSession.js';
 
 
 // ==================================================================
@@ -34,13 +35,70 @@ export function handleWindowKeyDown(app: MindMapApp, event: KeyboardEvent): void
         app.forceWrite();
         return;
     }
-    if (app.editSession) return;
     // 快速卡片栏里的按键（粘贴 / 复制 / 撤销 / 查找）全部交给卡内 mini-CM
     // 自己处理。卡片不是 editSession，少了这一条 Ctrl+V 会落到画布的
     // 「粘贴子树」上，表现为「往卡片里粘贴，结果粘到主画布」。
     const targetEl = event.target instanceof Element ? event.target : null;
     if (targetEl?.closest('.lwm-qcards')) return;
     const target = targetEl as HTMLElement | null;
+
+    // Ctrl/Cmd+A：文本级全选 vs 导图节点全选，必须先看**焦点在哪**。
+    //
+    // 用户反馈过一次「明明在单元格编辑态里按 Ctrl+A，却把整张导图的
+    // 节点全选了」。根因是这条快捷键以前只看 `app.editSession`：
+    // 编辑会话期间焦点一旦不在 mini-CM 上（点选 / 工具条 / 事件时序），
+    // 按键就继续往下走，落到「全选节点」分支。现在按 DOM 判断：
+    // 1. 焦点在任意 CodeMirror / 输入控件里 → 完全放行，由编辑器自己
+    //    全选文字（mini-CM、表格单元格源码态、快速卡片、搜索框都算）；
+    // 2. 编辑会话还在（用户视觉上就在单元格里）→ 主动把 mini-CM 的
+    //    整段文字选起来，并聚焦，保证「全选单元格文字」的预期；
+    // 3. 两者都不是 → 才是导图节点全选。
+    if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        key === 'a'
+    ) {
+        const inEditor = targetEl?.closest(
+            '.cm-editor, input, textarea, select, [contenteditable="true"]'
+        );
+        if (inEditor) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const session = app.editSession;
+        if (session && !session.display.destroyed) {
+            const view = session.display.view;
+            view.focus();
+            view.dispatch({
+                selection: { anchor: 0, head: view.state.doc.length },
+                userEvent: 'select.all',
+            });
+            return;
+        }
+        app.selectAllNodes();
+        return;
+    }
+    // 节点编辑态：Ctrl/Cmd+V 走应用剪贴板插入 mini-CM。
+    //
+    // mini-CM 挂在 SVG <foreignObject> 里，Electron / VS Code 对它内部的
+    // Ctrl+V 有时不会派发 paste 事件：光标能动、能打字，但剪贴板内容进不来。
+    // 节点级粘贴（未进编辑时）走的是 app.pasteFromClipboard，所以一直正常；
+    // 这里补上编辑态的文本粘贴。焦点不在节点编辑区时（搜索框 / 工具条输入框）
+    // 继续放行，交给原生控件处理。
+    if (
+        app.editSession &&
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        key === 'v' &&
+        // 输入框 / 下拉框 / 按钮上的粘贴交给控件自己；只接管 mini-CM 正文
+        !target?.closest('input, textarea, select, button')
+    ) {
+        event.preventDefault();
+        event.stopPropagation();
+        void pasteTextIntoEditSession(app);
+        return;
+    }
+    if (app.editSession) return;
     if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
     // 侧边卡片选中时，复制 / 剪切 / 粘贴归卡片栏（作用于这张卡片），
     // 不能再落到导图树的子树剪贴上
@@ -56,15 +114,6 @@ export function handleWindowKeyDown(app: MindMapApp, event: KeyboardEvent): void
     }
 
     if ((event.ctrlKey || event.metaKey) && !event.altKey) {
-        // Ctrl/Cmd+A：全选导图节点（含根节点 / 文件名）。
-        // 不加 Shift 判定会把 Ctrl+Shift+A 也吞掉，所以只认无 Shift 的组合。
-        // 编辑会话 / 快速卡片 / 输入框在前面已经 return，文本级全选不受影响。
-        if (key === 'a' && !event.shiftKey) {
-            event.preventDefault();
-            event.stopPropagation();
-            app.selectAllNodes();
-            return;
-        }
         if (key === 'f') {
             event.preventDefault();
             event.stopPropagation();

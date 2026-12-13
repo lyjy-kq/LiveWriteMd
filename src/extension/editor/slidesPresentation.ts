@@ -44,7 +44,9 @@ export async function openSlidesPresentation(
         const fontFamily = vscode.workspace.getConfiguration('editor', document.uri)
             .get<string>('fontFamily');
         const snapshot = JSON.stringify({
-            content: typeof request.content === 'string' ? request.content : document.getText(),
+            // 只消费 Webview 清理后的观众快照。宿主缺少快照时宁可不放映，
+            // 也不能退回读取原始全文，否则讲稿与快速卡片会泄露到放映窗口。
+            content: typeof request.content === 'string' ? request.content : '',
             title: path.parse(document.fileName).name,
             startLine: Number.isSafeInteger(request.startLine) ? request.startLine : null,
             fontSize: Number.isFinite(request.fontSize) && request.fontSize > 0 ? request.fontSize : 14,

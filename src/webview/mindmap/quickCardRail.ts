@@ -654,6 +654,24 @@ export class QuickCardRail {
         const index = this.activeIndex;
         if (index === null || this.editing) return false;
         const target = event.target instanceof Element ? event.target : null;
+        // 焦点在正文 / 幻灯片块的 CodeMirror 里（不在卡片栏自己的 mini-CM 内）
+        // 时，Delete / Ctrl+C/X/V 必须留给编辑器。
+        //
+        // 卡片被选中时焦点可能仍停在正文（卡片 pointerdown 被 preventDefault），
+        // 旧实现据此把快捷键转发给卡片栏；但只要用户真正在正文里编辑
+        // （尤其是代码块里粘贴），Ctrl+V 就会被卡片栏截走：剪贴板内容
+        // 既没有进代码块，又被当成一张新卡片插进文档。卡片靠近文首时
+        // 看起来就是「粘贴内容跑到文件顶部」，多按几次就叠出 n 份。
+        //
+        // this.host.contains(target) 用来放行卡片栏内部的 mini-CM：卡片
+        // 自己编辑时仍由它处理（editing 时上面已提前 return）。
+        if (
+            target &&
+            !this.host.contains(target) &&
+            target.closest('.cm-editor')
+        ) {
+            return false;
+        }
         // 真的落在输入框里（如卡内编辑）时也让编辑器自己处理
         if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return false;
         // Delete / Backspace：删除选中的卡片（与导图节点同一个键位）。

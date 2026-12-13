@@ -364,6 +364,20 @@ export class ConfigManager {
     }
 
     /**
+     * Retrieves the "remember reading position per file" setting.
+     *
+     * Configuration Key: liveWriteMd.rememberReadingPosition
+     * Default: true
+     *
+     * @returns true 时打开文件恢复上次阅读位置（三个文本模式通用）
+     */
+    static getRememberReadingPosition(): boolean {
+        return vscode.workspace
+            .getConfiguration(this.CONFIG_SECTION)
+            .get<boolean>('rememberReadingPosition', true);
+    }
+
+    /**
      * Retrieves the image save folder setting.
      *
      * Specifies the folder name where dropped/pasted images are saved,

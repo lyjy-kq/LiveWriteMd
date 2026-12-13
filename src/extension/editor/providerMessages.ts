@@ -16,7 +16,10 @@ import type {
     FontScaleChangeMessage,
     EditorActionMessage,
     SearchHistoryChangeMessage,
+    ReadingPositionChangeMessage,
+    ViewStateChangeMessage,
     SlidesFullscreenMessage,
+    SlidesExportPdfMessage,
     UpdateSettingMessage,
     WebviewToExtensionMessage,
     EditorMode,
@@ -26,10 +29,18 @@ import { Logger } from '../logger.js';
 import { ConfigManager } from './configManager.js';
 import { exportMarkdownAsHtml } from '../export/htmlExporter.js';
 import { exportMarkdownAsPdf } from '../export/pdfExporter.js';
+import { exportSlidesAsPdf } from '../export/slidesPdfExporter.js';
 import { handleSaveImage } from '../assets/imageSaveHandler.js';
 import { saveMindmapExport } from '../export/mindmapExport.js';
 import { resolveFileLinkTarget } from '../assets/fileLinkResolver.js';
 import { getSavedSearchHistory, saveSearchHistory } from '../searchHistoryStore.js';
+import {
+    getReadingPosition,
+    saveReadingPosition,
+} from '../readingPositionStore.js';
+import { getViewState, saveViewState } from '../viewStateStore.js';
+import { normalizeReadingPosition } from '../../shared/readingPosition.js';
+import { normalizeViewState } from '../../shared/viewState.js';
 import { getThemeType } from './themeType.js';
 import { openSlidesPresentation } from './slidesPresentation.js';
 import type { LiveWriteMdEditorProvider } from './editorProvider.js';
@@ -137,6 +148,13 @@ export async function handleWebviewMessage(
                 .toString();
             const outlineWidth = getSavedOutlinePanelWidth(provider.context);
             const searchHistory = getSavedSearchHistory(provider.context);
+            // 项目级阅读位置：workspaceState 天然按项目隔离；
+            // 关闭「记住阅读位置」后不再下发，也不会在滚动时写入。
+            const readingPosition = ConfigManager.getRememberReadingPosition()
+                ? getReadingPosition(provider.context, document.uri)
+                : undefined;
+            // 折叠 / 导图展开状态：与阅读位置同一套项目级存储
+            const viewState = getViewState(provider.context, document.uri);
 
             // initialMode 是 resolveCustomTextEditor 内的局部变量，本方法作用域取不到；
             // 面板创建时已把初始模式写入 editorModeMap，缺失时回落到默认模式。
@@ -156,6 +174,8 @@ export async function handleWebviewMessage(
                 allSettings: ConfigManager.getAllSettings(),
                 mode: initialMode,
                 outlineWidth,
+                readingPosition,
+                viewState,
             });
             Logger.info(
                 `INIT postMessage completed: delivered=${initDelivered}, mode=${initialMode}, documentBaseUri=${docDirWebviewUri}`
@@ -247,6 +267,36 @@ export async function handleWebviewMessage(
             break;
         }
 
+        // 阅读位置：滚动停下后由 Webview 防抖上报，按当前项目落盘。
+        case MESSAGE_TYPES.READING_POSITION_CHANGE as typeof MESSAGE_TYPES.READY: {
+            if (!ConfigManager.getRememberReadingPosition()) {
+                break;
+            }
+            const positionMsg = message as unknown as ReadingPositionChangeMessage;
+            const position = normalizeReadingPosition(positionMsg.position);
+            if (position) {
+                await saveReadingPosition(provider.context, document.uri, position);
+                Logger.debug(
+                    `Reading position saved: ${document.uri.fsPath} line=${position.line} ratio=${position.offsetRatio}`
+                );
+            }
+            break;
+        }
+
+        // 视图状态：标题 / 代码块折叠、导图展开状态。Webview 防抖上报，
+        // 这里按当前项目与已有记录合并后落盘。
+        case MESSAGE_TYPES.VIEW_STATE_CHANGE as typeof MESSAGE_TYPES.READY: {
+            const viewStateMsg = message as unknown as ViewStateChangeMessage;
+            const viewState = normalizeViewState(viewStateMsg.state);
+            if (viewState) {
+                await saveViewState(provider.context, document.uri, viewState);
+                Logger.debug(
+                    `View state saved: ${document.uri.fsPath} fields=${Object.keys(viewState).join(',')}`
+                );
+            }
+            break;
+        }
+
         // 处理来自 Webview 的大纲面板宽度更新消息。
         case MESSAGE_TYPES.OUTLINE_WIDTH_CHANGE as typeof MESSAGE_TYPES.READY: {
             const outlineMsg = message as OutlineWidthChangeMessage;
@@ -275,6 +325,17 @@ export async function handleWebviewMessage(
                 document,
                 webviewPanel,
                 message as SlidesFullscreenMessage
+            );
+            break;
+        }
+
+        case MESSAGE_TYPES.SLIDES_EXPORT_PDF: {
+            const pdfMsg = message as SlidesExportPdfMessage;
+            await exportSlidesAsPdf(
+                provider.context.extensionUri,
+                document,
+                pdfMsg.content,
+                pdfMsg.title
             );
             break;
         }

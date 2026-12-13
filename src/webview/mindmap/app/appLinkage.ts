@@ -88,6 +88,8 @@ export function selectAndCenterUid(app: MindMapApp, uid: string) : void {
     if (!app.canvas.getNode(uid)) return;
     app.selectNode(uid);
     app.canvas.centerOn(uid);
+    // 跳转可能展开了被收起的祖先：同步持久化展开状态
+    app.notifyViewStateChange();
 }
 
 

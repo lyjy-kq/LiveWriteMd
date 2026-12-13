@@ -26,6 +26,17 @@ import { ctx } from './webviewContext.js';
 import { sendLog } from './logForward.js';
 import { updateBootStatus, hideBootStatus } from './bootStatus.js';
 import {
+    restoreReadingPosition,
+    scheduleReadingPositionSave,
+} from './readingPosition.js';
+import type { ReadingPosition } from '../../shared/readingPosition.js';
+import type { PersistentViewState } from '../../shared/viewState.js';
+import {
+    applyPersistedTextFolds,
+    reapplyHeadingFolds,
+    setInitialViewState,
+} from './viewState.js';
+import {
     getOrCreateEditorHost,
     getMindmapHost,
     getSlidesHost,
@@ -57,9 +68,14 @@ export async function handleInit(
     settings?: LiveWriteMdEditorSettings,
     mode?: EditorMode,
     outlineWidth?: number,
-    allSettings?: Record<string, SettingValue>
+    allSettings?: Record<string, SettingValue>,
+    readingPosition?: ReadingPosition,
+    viewState?: PersistentViewState
 ): Promise<void> {
     ctx.hasReceivedInit = true;
+    // 先记下视图状态：编辑器创建完成后据此恢复折叠，导图实例创建时据此
+    // 播种展开状态。
+    setInitialViewState(viewState);
     updateBootStatus('已收到 INIT，正在创建 CodeMirror 编辑器。');
     sendLog('INFO', `INIT received: contentLength=${content.length}, theme=${theme}`);
 
@@ -139,6 +155,11 @@ export async function handleInit(
         sendLog('INFO', `Calling CodeMirrorEditor.create: contentLength=${content.length}`);
         await ctx.editor.create(content);
         sendLog('INFO', 'CodeMirrorEditor.create completed');
+
+        // 恢复上次关闭时保存的标题 / 列表 / 代码块折叠。
+        // 必须赶在进入导图 / 幻灯片之前：代码块状态在共享 store 里，
+        // 之后创建的导图节点会直接读到。
+        applyPersistedTextFolds();
 
         // Initialize search/replace history UI and persistence hooks.
         ctx.searchHistoryController?.destroy();
@@ -228,6 +249,9 @@ export async function handleInit(
             sendLog('INFO', `Default ctx.editor mode applied: ${mode}`);
         }
 
+        // 初始模式如果是阅读（setMode 会重配 live 扩展），把折叠补回来
+        reapplyHeadingFolds();
+
         // live 卡片栏的浅色规则按容器属性命中（#mindmap 那套只覆盖导图）
         document
             .getElementById('editor-pane')
@@ -235,6 +259,19 @@ export async function handleInit(
 
         // 初始模式应用完：live 下补建卡片栏（导图 / 幻灯片 / 源码下保持隐藏）
         syncQuickCardsVisibility();
+
+        // 三种文本模式共用同一份阅读位置；导图 / 幻灯片有自己的位置恢复，
+        // 且文本容器此时是 hidden，量不到高度，所以跳过。
+        if (readingPosition && mode !== 'mindmap' && mode !== 'slides') {
+            restoreReadingPosition(readingPosition);
+        }
+
+        // 阅读位置回调放在初始装配与恢复之后注册：applySettings / setMode
+        // 会重排布局并触发 scroll，不能把 scrollTop=0 当成用户阅读位置
+        // 把已保存的深处位置覆盖掉。
+        ctx.editor.onReadingPositionChange((position) => {
+            scheduleReadingPositionSave(position);
+        });
 
         sendLog('INFO', 'CodeMirror ctx.editor initialized successfully');
     } catch (error) {

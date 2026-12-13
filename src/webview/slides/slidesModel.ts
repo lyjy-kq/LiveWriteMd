@@ -16,6 +16,7 @@ import { tunedMarkdownLanguage } from '../codemirror/extensions/markdownParser.j
 import { collectAtxHeadingNumbers } from '../codemirror/extensions/livePreview/headingPrefixes.js';
 import { collectDashListNumbers } from '../codemirror/extensions/livePreview/listPrefixes.js';
 import { maskQuickCardLines } from '../mindmap/edit/staging.js';
+import { collectSlidesAuthorRanges } from '../../shared/slidesAudience.js';
 
 export type BlockKind =
     | 'heading'
@@ -73,6 +74,31 @@ export interface DeckMeta {
     theme?: string;
 }
 
+/** 幻灯片字号档：跟随编辑器，或使用为投影优化的固定层级。 */
+export type SlidesTypography = 'editor' | 'projection';
+
+/** 一个有效顶层版式指令的位置。 */
+export interface LayoutDirective {
+    /** 0-based 行号。 */
+    line: number;
+    layout: LayoutKind;
+}
+
+/** 讲稿注释；已按逻辑页和硬分页段归属。 */
+export interface SlideNote {
+    fromLine: number;
+    toLine: number;
+    text: string;
+    logicalIndex: number;
+    segmentIndex: number;
+}
+
+/** 页面的源码来源。片段可能不连续（双栏、拆表），所以用区间数组。 */
+export interface SourceSpan {
+    first: number;
+    last: number;
+}
+
 export interface SlideBlock {
     /** 稳定标识：kind + 起始行 + 源码哈希。重新解析后按行号重定位。 */
     id: string;
@@ -80,6 +106,8 @@ export interface SlideBlock {
     /** 标题级别（1-6），非标题为 undefined。 */
     level?: number;
     headingNumber?: string;
+    /** 页眉和续页标题使用的纯文本，保留原始 source 供编辑。 */
+    headingLabel?: string;
     /** 拆页后的相对行号 → 源列表里的编号。 */
     listNumbers?: ReadonlyMap<number, string>;
     /** 0-based 起始行（含）。 */
@@ -164,6 +192,8 @@ export interface LogicalSlide {
     itemSegments: SlideItem[][];
     /** 显式 `<!-- layout: xxx -->` 覆盖；优先级高于自动判定。 */
     layoutOverride?: LayoutKind;
+    /** 当前逻辑页第一条有效版式指令所在行。 */
+    layoutDirectiveLine?: number;
 }
 
 export interface SlidePage {
@@ -184,6 +214,12 @@ export interface SlidePage {
     /** 单块超高时按块 id 记录缩放比例。 */
     fitScales: Map<string, number>;
     overflow: boolean;
+    /** 实际显示内容覆盖的源行；用于续页定位和总览检索。 */
+    sourceSpans: SourceSpan[];
+    /** 作者请求的版式；自动判定时等于最终版式。 */
+    requestedLayout: LayoutKind;
+    /** 请求的特殊版式无法完整表达内容时，改用正文的原因。 */
+    fallbackReason?: string;
 }
 
 export interface Deck {
@@ -198,11 +234,22 @@ export interface Deck {
      */
     parseText: string;
     blocks: SlideBlock[];
+    /** 按源行排列的标题路径。同一标题下的所有续页共用一条记录。 */
+    headingPaths: Array<{
+        line: number;
+        labels: string[];
+        /** 顶层章节序号，从 0 开始；页尾图案按它逐章轮换。 */
+        chapterIndex: number;
+    }>;
     /** 所有正文节点（顶层；列表项带 children）。 */
     items: SlideItem[];
     logical: LogicalSlide[];
     slideLevel: number;
     meta: DeckMeta;
+    /** 顶层讲稿注释，按源文顺序排列。 */
+    notes: SlideNote[];
+    /** 所有有效版式指令（含同一页的冲突项），用于无损编辑。 */
+    layoutDirectives: LayoutDirective[];
 }
 
 /** 标题分页级别的用户设置：自动，或固定 H1/H2/H3。 */
@@ -542,6 +589,23 @@ export function buildBlockItems(block: SlideBlock): SlideItem[] {
     return items.length > 0 ? items : [blockToItem(block)];
 }
 
+/** 复用标题的语法节点，只去掉标记与链接目标，保留行内代码中的符号。 */
+function headingLabel(node: SyntaxNode, text: string): string {
+    let label = '';
+    let start = node.from;
+    node.cursor().iterate((part) => {
+        if (
+            /^(HeaderMark|EmphasisMark|StrikethroughMark|CodeMark|LinkMark|LinkTitle|LinkLabel|HTMLTag|Comment)$/.test(part.name) ||
+            (part.name === 'URL' && part.node.parent?.name !== 'Autolink')
+        ) {
+            label += text.slice(start, part.from);
+            start = part.to;
+            return false;
+        }
+    });
+    return (label + text.slice(start, node.to)).replace(/\s+/g, ' ').trim();
+}
+
 /** Markdown 全文 → 块序列 + 逻辑页。 */
 export function parseDeck(
     text: string,
@@ -561,6 +625,10 @@ export function parseDeck(
         tree, (from, to) => parseText.slice(from, to), starts[endLine + 1] ?? parseText.length
     );
     const blocks: SlideBlock[] = [];
+    const headingPaths: Deck['headingPaths'] = [];
+    const ancestors: string[] = [];
+    let chapterIndex = -1;
+    let chapterLevel = 7;
 
     let node: SyntaxNode | null = tree.topNode.firstChild;
     while (node) {
@@ -578,11 +646,30 @@ export function parseDeck(
         const cls = classify(node, raw);
         if (cls) {
             const headingNumber = headingNumbers.get(node.from);
+            let label: string | undefined;
+            if (cls.kind === 'heading' && cls.level) {
+                // 遇到同级或更浅的标题就退出上一分支。跳级标题不补空层。
+                label = headingLabel(node, parseText);
+                // 第一个标题、同级顶层标题以及更浅的新标题开启一章。
+                // H2-only 文档中每个 H2 自然成为一章。
+                if ((cls.level ?? 7) <= chapterLevel) {
+                    chapterIndex += 1;
+                    chapterLevel = cls.level;
+                }
+                ancestors.length = cls.level - 1;
+                ancestors.push(label);
+                headingPaths.push({
+                    line: fromLine,
+                    labels: ancestors.filter(Boolean),
+                    chapterIndex: Math.max(0, chapterIndex),
+                });
+            }
             blocks.push({
                 id: `${cls.kind}:${fromLine}:${hashSource(raw)}${headingNumber === undefined ? '' : `:${headingNumber}`}`,
                 kind: cls.kind,
                 level: cls.level,
                 headingNumber,
+                headingLabel: label,
                 fromLine,
                 toLine,
                 source: raw,
@@ -612,6 +699,7 @@ export function parseDeck(
         overrides.map((override) => override.line)
     );
     applyLayoutOverrides(logical, overrides);
+    const notes = attachNotes(parseText, logical);
 
     // 块 → 节点树。每个块只解析一次，逻辑页与硬分页段共享同一份节点，
     // 避免同一段源码被解析两遍（大文档上列表解析并不便宜）。
@@ -637,10 +725,16 @@ export function parseDeck(
         fullText,
         parseText,
         blocks,
+        headingPaths,
         items: logical.flatMap((slide) => slide.items),
         logical,
         slideLevel,
         meta,
+        notes,
+        layoutDirectives: overrides.map((override) => ({
+            line: override.line,
+            layout: override.layout,
+        })),
     };
 }
 
@@ -705,8 +799,59 @@ function applyLayoutOverrides(
         // 同一页写了多条时以第一条为准，避免解析顺序带来的意外
         if (target && !target.layoutOverride) {
             target.layoutOverride = override.layout;
+            target.layoutDirectiveLine = override.line;
         }
     }
+}
+
+/**
+ * 把讲稿注释挂到逻辑页和硬分页段。
+ *
+ * 只认独立的 `<!-- notes: -->`。快速卡片行已在 parseText 中清空，
+ * 围栏代码也不在作者行集合里，因此代码示例不会被误判成讲稿。
+ */
+function attachNotes(text: string, logical: LogicalSlide[]): SlideNote[] {
+    const ranges = collectSlidesAuthorRanges(text).filter(
+        (range) => range.kind === 'notes'
+    );
+    const lines = text.split('\n');
+    const notes: SlideNote[] = [];
+
+    for (const range of ranges) {
+        const raw = lines.slice(range.fromLine, range.toLine + 1).join('\n');
+        const match = /^[\s\S]*?<!--\s*notes\s*:\s*([\s\S]*?)-->/i.exec(raw);
+        const noteText = (match?.[1] ?? '')
+            .split('\n')
+            .map((line) => line.replace(/^\s*\*?\s?/, '').trimEnd())
+            .join('\n')
+            .trim();
+
+        // 讲稿归属于它上方最近的逻辑页。这样写在段尾的注释仍属于当前
+        // 页；写在下一标题之前的注释也自然归到下一逻辑页。
+        let target: LogicalSlide | undefined = logical[0];
+        for (const slide of logical) {
+            const start = slide.heading?.fromLine ?? slide.blocks[0]?.fromLine;
+            if (start !== undefined && start <= range.fromLine) target = slide;
+            else if (start !== undefined && start > range.fromLine) break;
+        }
+        if (!target) continue;
+
+        // 注释落在块之间时归到上方最近的硬分页段；在第一块之前则归到
+        // 第一段。这样自动续页时讲稿会跟着同一段内容走。
+        let segmentIndex = 0;
+        for (let si = 0; si < target.segments.length; si += 1) {
+            const first = target.segments[si][0];
+            if (first && first.fromLine <= range.fromLine) segmentIndex = si;
+        }
+        notes.push({
+            fromLine: range.fromLine,
+            toLine: range.toLine,
+            text: noteText,
+            logicalIndex: target.index,
+            segmentIndex,
+        });
+    }
+    return notes;
 }
 
 /** 结束页的标题关键词；只认最后一页且没有正文的情况。 */
@@ -871,14 +1016,24 @@ export function layoutOf(
  * 为 null 时退回 deck 的设计字号（独立探针 / 纯函数测试用）。
  */
 let slideBodyFontPx: number | null = null;
+let slideTypographyMode: SlidesTypography = 'editor';
 
 /** 设置幻灯片正文基准字号；传 null 恢复 deck 设计字号。 */
 export function setSlideBodyFontPx(px: number | null): void {
     slideBodyFontPx = px && px > 0 ? px : null;
 }
 
+/** 切换跟随编辑器 / 投影字号。投影档使用固定设计字号。 */
+export function setSlideTypographyMode(mode: SlidesTypography): void {
+    slideTypographyMode = mode === 'projection' ? 'projection' : 'editor';
+}
+
 /** 标题字号：跟 live 走时与正文同基准（标题的放大由 live 的 hN CSS 负责）。 */
 export function titleFontSize(level: number, slideLevel: number): number {
+    if (slideTypographyMode === 'projection') {
+        if (level === 1) return slideLevel === 2 ? 52 : 44;
+        return 40;
+    }
     if (slideBodyFontPx !== null) return slideBodyFontPx;
     // 章节页 42；只有一级标题时 34；内容页标题 30
     if (level === 1) return slideLevel === 2 ? 42 : 34;
@@ -892,6 +1047,20 @@ export function titleFontSize(level: number, slideLevel: number): number {
  * 字号差异交给 live 的 CSS）；没有注入时退回 deck 的设计字号。
  */
 export function bodyFontSize(block: { kind: BlockKind; level?: number }): number {
+    if (slideTypographyMode === 'projection') {
+        switch (block.kind) {
+            case 'heading':
+                return (block.level ?? 3) <= 3 ? 32 : 26;
+            case 'code':
+                return 22;
+            case 'table':
+                return 24;
+            case 'quote':
+                return 32;
+            default:
+                return 28;
+        }
+    }
     if (slideBodyFontPx !== null) return slideBodyFontPx;
     switch (block.kind) {
         case 'heading':

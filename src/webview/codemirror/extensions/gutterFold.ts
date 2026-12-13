@@ -21,7 +21,11 @@ import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import type { Extension } from '@codemirror/state';
 import type { SyntaxNode } from '@lezer/common';
-import { foldedLinesOf, foldToggleEffect } from './livePreview/state';
+import {
+    foldedLinesOf,
+    foldToggleEffect,
+    notifyFoldLinesChanged,
+} from './livePreview/state';
 
 /** 标题章节结束位置（与 livePreview/plugin.ts 的 headingSectionEnd 同逻辑）。 */
 function headingSectionEnd(heading: SyntaxNode): number {
@@ -183,6 +187,8 @@ function onArrowClick(view: EditorView, event: MouseEvent): void {
     }
     // 必须带 foldToggleEffect：block StateField 靠它感知折叠集变化、重算子行隐藏
     view.dispatch({ effects: foldToggleEffect.of(null) });
+    // 折叠状态持久化：宿主防抖写回 workspaceState
+    notifyFoldLinesChanged();
 }
 
 export const gutterFold = ViewPlugin.fromClass(

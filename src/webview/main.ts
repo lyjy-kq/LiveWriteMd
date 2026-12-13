@@ -22,7 +22,12 @@
  */
 
 import { setDocumentBaseUri } from './codemirror/extensions/livePreview/index.js';
-import { setPostMessage } from './codemirror/extensions/livePreview/state.js';
+import { foldToggleEffect, setPostMessage } from './codemirror/extensions/livePreview/state.js';
+import {
+    codeFoldSelectionAnchor,
+    notifyCodeFoldChanged,
+    toggleAllCodeBlocks,
+} from './codemirror/extensions/livePreview/decor/codeFold.js';
 import { cellAt } from './codemirror/extensions/livePreview/table/tableCellSelection.js';
 import { runTableCommand } from './codemirror/extensions/livePreview/table/tableCommands.js';
 import { WebviewMessageHandler } from './host/messageHandler.js';
@@ -49,6 +54,9 @@ import {
 import type { ThemeType, LiveWriteMdEditorSettings } from '../shared/types.js';
 import type { SearchHistoryState } from '../shared/searchHistory.js';
 import type { SettingValue } from '../shared/settings/index.js';
+import type { ReadingPosition } from '../shared/readingPosition.js';
+import type { PersistentViewState } from '../shared/viewState.js';
+import { setupViewStatePersistence } from './host/viewState.js';
 import { MESSAGE_TYPES } from '../shared/messageTypes.js';
 import { BUILD_STAMP } from '../shared/buildStamp.js';
 import { collectMemoryStats } from './memoryStats.js';
@@ -315,6 +323,32 @@ function initialize(): void {
             formatMarkdownLayout(view, ranges.length > 0 ? ranges : undefined);
             view.focus();
         },
+        // 全局折叠：右键菜单里的「收起 / 展开全部代码块」。
+        // 收起 = 每个代码块只留前 3 行；展开 = 连同块内结构折叠一起复原。
+        onCollapseAllCodeBlocks: () => {
+            const view = ctx.editor?.getView();
+            if (!view) return;
+            toggleAllCodeBlocks(view.state, true);
+            // 光标如果正好在被收起的那几行里，先把它挪到围栏行首
+            const anchor = codeFoldSelectionAnchor(
+                view.state,
+                view.state.selection.main.head
+            );
+            view.dispatch({
+                effects: foldToggleEffect.of(null),
+                ...(anchor !== null ? { selection: { anchor } } : {}),
+            });
+            notifyCodeFoldChanged(view);
+            view.focus();
+        },
+        onExpandAllCodeBlocks: () => {
+            const view = ctx.editor?.getView();
+            if (!view) return;
+            toggleAllCodeBlocks(view.state, false);
+            view.dispatch({ effects: foldToggleEffect.of(null) });
+            notifyCodeFoldChanged(view);
+            view.focus();
+        },
         onExportAsHtml: () => ctx.messageSender.sendEditorAction('exportAsHtml'),
         onExportAsPdf: () => ctx.messageSender.sendEditorAction('exportAsPdf'),
         onDownloadRemoteImages: () => ctx.messageSender.sendEditorAction('downloadRemoteImages'),
@@ -451,7 +485,9 @@ function initialize(): void {
             settings?: LiveWriteMdEditorSettings,
             mode?: EditorMode,
             outlineWidth?: number,
-            allSettings?: Record<string, SettingValue>
+            allSettings?: Record<string, SettingValue>,
+            readingPosition?: ReadingPosition,
+            viewState?: PersistentViewState
         ): void => {
             // INIT 会重建编辑器 / 换文档：旧选区坐标已经失效，先收工具栏
             ctx.selectionToolbar?.hide();
@@ -463,7 +499,9 @@ function initialize(): void {
                 settings,
                 mode,
                 outlineWidth,
-                allSettings
+                allSettings,
+                readingPosition,
+                viewState
             );
         },
         onUpdate: handleUpdate,
@@ -500,6 +538,8 @@ function initialize(): void {
     // Register message listener
     sendLog('INFO', 'Registering WebviewMessageHandler listener');
     messageHandler.setup();
+    // 折叠 / 导图展开状态：注册防抖持久化与关闭前落盘
+    setupViewStatePersistence();
     sendLog('INFO', 'WebviewMessageHandler listener registered');
 
     // Ctrl+C 保持浏览器 / CodeMirror 的普通复制行为，不再拦截加文件路径

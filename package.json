@@ -2,7 +2,7 @@
   "name": "livewrite-md",
   "displayName": "LiveWriteMD",
   "description": "WYSIWYG Markdown editor for VS Code with Obsidian-style live preview. Tables, Mermaid diagrams, KaTeX math, code block syntax highlighting, and full IME support.",
-  "version": "0.0.57",
+  "version": "0.0.66",
   "publisher": "lyjy",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
@@ -121,6 +121,11 @@
       {
         "command": "liveWriteMd.exportAsPdf",
         "title": "Export as PDF",
+        "category": "LiveWriteMD"
+      },
+      {
+        "command": "liveWriteMd.exportSlidesAsPdf",
+        "title": "导出幻灯片 PDF",
         "category": "LiveWriteMD"
       },
       {
@@ -279,6 +284,11 @@
         },
         "liveWriteMd.rememberLastMode": {
           "description": "开启后重新打开同一文件时回到上次使用的模式，而不是统一用「默认打开模式」。",
+          "type": "boolean",
+          "default": true
+        },
+        "liveWriteMd.rememberReadingPosition": {
+          "description": "按项目记录每个文件最后看到的位置，下次打开时自动回到那里；实时 / 阅读 / 源码三种模式共用同一份位置。",
           "type": "boolean",
           "default": true
         },
@@ -455,7 +465,7 @@
           "patternErrorMessage": "请输入 CSS 颜色（如 #338122、rgba(...) ），留空表示跟随主题。"
         },
         "liveWriteMd.inlineCodeColor": {
-          "description": "行内代码（`文字`）的文字色；留空 = 跟随主题，与代码块配色保持一致。",
+          "description": "行内代码（`文字`）的文字色；留空 = 跟随代码块的文字色（默认继承正文），与代码块保持一致。",
           "type": "string",
           "default": "",
           "pattern": "^$|^#[0-9a-fA-F]{3,8}$|^rgba?\\(|^[a-z]+$",
@@ -765,6 +775,19 @@
             "靛（浅靛 + 青绿）"
           ]
         },
+        "liveWriteMd.slidesRunningHeader": {
+          "description": "在内容页顶部显示文稿名和各级标题。关闭页眉后，续页仍保留「标题（续）」。放映和导出 PDF 沿用此设置。",
+          "type": "string",
+          "default": "breadcrumb",
+          "enum": [
+            "breadcrumb",
+            "none"
+          ],
+          "enumDescriptions": [
+            "标题面包屑",
+            "隐藏"
+          ]
+        },
         "liveWriteMd.slidesFrame": {
           "description": "在页面内容区四周的留白里加一点克制的装饰：内嵌发丝线或四角标记。只影响 PPT 渲染，不改文档。工具栏「边框」按钮也能直接切换。",
           "type": "string",
@@ -778,6 +801,25 @@
             "无",
             "细线框",
             "四角标记"
+          ]
+        },
+        "liveWriteMd.slidesEndPattern": {
+          "description": "在每个分页标题的最后一页，根据正文下方的留白自动绘制图案。自动档按章节依次轮换远山、潮汐、星轨，同一章保持统一风格。空间不足时隐藏，放映和 PDF 同步生效。",
+          "type": "string",
+          "default": "auto",
+          "enum": [
+            "auto",
+            "mountains",
+            "orbits",
+            "waves",
+            "none"
+          ],
+          "enumDescriptions": [
+            "逐章轮换（远山 → 潮汐 → 星轨）",
+            "远山落日",
+            "星轨",
+            "潮汐",
+            "关闭"
           ]
         },
         "liveWriteMd.slidesHeadingLevel": {
@@ -795,6 +837,19 @@
             "一级标题（H1）",
             "二级标题（H2）",
             "三级标题（H3）"
+          ]
+        },
+        "liveWriteMd.slidesTypography": {
+          "description": "「跟随编辑器」沿用 live 的正文字号与用户缩放；「投影」使用为 1280×720 大屏优化的固定标题、正文、表格和代码字号。检查、放映与逐页 PDF 共用当前档位。",
+          "type": "string",
+          "default": "editor",
+          "enum": [
+            "editor",
+            "projection"
+          ],
+          "enumDescriptions": [
+            "跟随编辑器（默认）",
+            "投影（固定大字号）"
           ]
         }
       }
@@ -857,6 +912,7 @@
     "@lezer/markdown": "^1.6.4",
     "katex": "^0.16.28",
     "marked": "^16.2.0",
-    "mermaid": "^11.12.2"
+    "mermaid": "^11.12.2",
+    "ws": "^8.23.2"
   }
 }

@@ -28,6 +28,8 @@ export type EditorMode = SharedEditorMode;
 type MenuAction =
     | 'insert-image'
     | 'format-markdown-layout'
+    | 'collapse-code-blocks'
+    | 'expand-code-blocks'
     | 'export-as-html'
     | 'export-as-pdf'
     | 'download-remote-images'
@@ -52,6 +54,10 @@ export interface EditorContextMenuActions {
     /** 有选区时整理选中的行，否则整理整篇 Markdown。 */
     onFormatLayout?: () => void;
     canFormatLayout?: () => boolean;
+    /** 收起文中所有代码块（每个只保留前 3 行）。 */
+    onCollapseAllCodeBlocks?: () => void;
+    /** 展开文中所有代码块（含块内结构折叠）。 */
+    onExpandAllCodeBlocks?: () => void;
     /** 触发导出 HTML 操作。 */
     onExportAsHtml: () => void;
     /** 触发导出 PDF 操作。 */
@@ -214,6 +220,22 @@ export class EditorContextMenu {
             const formatButton = this.createMenuButton('format-markdown-layout', '整理 Markdown 排版');
             menu.appendChild(formatButton);
             this.buttons.set('format-markdown-layout', formatButton);
+        }
+        if (this.actions.onCollapseAllCodeBlocks) {
+            const collapseButton = this.createMenuButton(
+                'collapse-code-blocks',
+                '收起全部代码块（保留前 3 行）'
+            );
+            menu.appendChild(collapseButton);
+            this.buttons.set('collapse-code-blocks', collapseButton);
+        }
+        if (this.actions.onExpandAllCodeBlocks) {
+            const expandButton = this.createMenuButton(
+                'expand-code-blocks',
+                '展开全部代码块'
+            );
+            menu.appendChild(expandButton);
+            this.buttons.set('expand-code-blocks', expandButton);
         }
         menu.appendChild(downloadButton);
         menu.appendChild(separator);
@@ -455,6 +477,16 @@ export class EditorContextMenu {
         }
         if (action === 'format-markdown-layout') {
             this.actions.onFormatLayout?.();
+            return;
+        }
+
+        if (action === 'collapse-code-blocks') {
+            this.actions.onCollapseAllCodeBlocks?.();
+            return;
+        }
+
+        if (action === 'expand-code-blocks') {
+            this.actions.onExpandAllCodeBlocks?.();
             return;
         }
 

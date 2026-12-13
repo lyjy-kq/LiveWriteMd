@@ -25,6 +25,7 @@ import { BUILD_STAMP } from '../shared/buildStamp.js';
 import { ConfigManager } from './editor/configManager.js';
 import { exportMarkdownAsHtml } from './export/htmlExporter.js';
 import { exportMarkdownAsPdf } from './export/pdfExporter.js';
+import { exportSlidesAsPdf } from './export/slidesPdfExporter.js';
 
 // =============================================================================
 // Constants
@@ -46,6 +47,7 @@ const COMMAND_TOGGLE_MINDMAP_MODE = 'liveWriteMd.toggleMindmapMode';
 const COMMAND_TOGGLE_SLIDES_MODE = 'liveWriteMd.toggleSlidesMode';
 const COMMAND_EXPORT_HTML = 'liveWriteMd.exportAsHtml';
 const COMMAND_EXPORT_PDF = 'liveWriteMd.exportAsPdf';
+const COMMAND_EXPORT_SLIDES_PDF = 'liveWriteMd.exportSlidesAsPdf';
 const COMMAND_TOGGLE_OUTLINE = 'liveWriteMd.toggleOutline';
 const COMMAND_INSERT_IMAGE = 'liveWriteMd.insertImage';
 const COMMAND_INSERT_IMAGE_FROM_EXPLORER = 'liveWriteMd.insertImageFromExplorer';
@@ -224,6 +226,24 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.commands.registerCommand(COMMAND_EXPORT_PDF, exportMarkdownAsPdf)
     );
     Logger.debug(`Registered command: ${COMMAND_EXPORT_PDF}`);
+
+    // 逐页幻灯片 PDF：命令面板入口不依赖当前是否停在幻灯片模式；
+    // TextDocument 会包含尚未保存的内存修改，导出前再过滤作者旁注。
+    context.subscriptions.push(
+        vscode.commands.registerCommand(COMMAND_EXPORT_SLIDES_PDF, async () => {
+            const active = provider.activePanelInfo;
+            if (!active) {
+                void vscode.window.showWarningMessage(
+                    'LiveWriteMD: 请先打开一个 Markdown 文件。'
+                );
+                return;
+            }
+            const document = await vscode.workspace.openTextDocument(
+                vscode.Uri.parse(active.docUri)
+            );
+            await exportSlidesAsPdf(context.extensionUri, document);
+        })
+    );
 
     // Register outline toggle command (editor title bar button + command palette)
     context.subscriptions.push(

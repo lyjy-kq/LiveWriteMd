@@ -53,7 +53,7 @@ import {
     srcMarkActiveDeco,
     srcMarkDeco,
 } from '../decor/decorations.js';
-import { extractFencedCodeContent, extractFencedCodeLanguage, isQuickCardCloseLine } from '../measure/sourceParse.js';
+import { extractFencedCodeLanguage, isQuickCardCloseLine } from '../measure/sourceParse.js';
 import {
     computeOpenScales,
     describeOpenElement,
@@ -72,11 +72,9 @@ import { isTableLikeBlock } from '../table/tableDetect.js';
 // 引用聚焦的悬挂缩进要叠在「正文与行号线距离」之上（.cm-line 的默认左内边距）
 import { settingsState } from '../../../../settings/settingsState.js';
 import { isSetextBeforeFence } from '../ranges.js';
-import { CODE_BLOCK_LINE_SEPARATOR_STYLE, createCodeBlockHangingIndentStyle, createCodeBlockIndentStyle, getCodeBlockIndentInfo } from '../measure/codeIndent.js';
-import { indentUnit } from '@codemirror/language';
 import { isForcedSourceRange } from '../state.js';
 import { inlineMathFocusSignature } from '../math/mathCollect.js';
-import { CodeBlockCopyWidget } from '../widgets/simpleWidgets.js';
+import { collectCodeBlockChrome } from '../decor/codeBlockChrome.js';
 import type { ILineRange } from '../types.js';
 
 /** Decoration.range 的返回类型，直接拿来当数组元素类型用。 */
@@ -550,86 +548,11 @@ export function collectFocusDecorations(
                 // 只有围栏 ``` 与语言名露出来。类名组合与主遍历
                 // （treeDecorations 的 FencedCode 分支）严格一致，避免进出编辑时
                 // 背景、圆角、缩进色带闪一下。
-                const startLine = state.doc.lineAt(from);
-                const endLine = state.doc.lineAt(to);
-                // 缩进色带的单位宽度：默认 indentUnit = 2 空格；
-                // 配成 Tab 时一个单位宽 = tabSize。
-                const unitText = state.facet(indentUnit);
-                const indentUnitColumns =
-                    unitText.charCodeAt(0) === 9
-                        ? state.tabSize * unitText.length
-                        : unitText.length;
-                for (let ln = startLine.number; ln <= endLine.number; ln++) {
-                    const line = state.doc.line(ln);
-                    const classes = ['cm-md-codeblock'];
-                    const attributes: Record<string, string> = {};
-                    if (ln === startLine.number) {
-                        classes.push('cm-md-codeblock-first');
-                    }
-                    if (ln === endLine.number) {
-                        classes.push('cm-md-codeblock-last');
-                    }
-                    if (ln > startLine.number && ln < endLine.number) {
-                        // 首/末行是围栏 ``` 行，不铺缩进色带
-                        const indentColumns = getCodeBlockIndentInfo(
-                            line.text,
-                            state.tabSize
-                        ).columns;
-                        classes.push('cm-md-codeblock-indent');
-                        // 续行 = 源码缩进 + 一级；多出的一级不铺彩虹色带
-                        const hangingColumns = indentColumns + indentUnitColumns;
-                        const styleParts = [
-                            createCodeBlockIndentStyle(
-                                indentColumns,
-                                indentUnitColumns,
-                                hangingColumns
-                            ),
-                        ];
-                        const hanging = createCodeBlockHangingIndentStyle(hangingColumns);
-                        if (hanging) styleParts.push(hanging);
-                        styleParts.push(CODE_BLOCK_LINE_SEPARATOR_STYLE);
-                        attributes.style = styleParts.join('; ');
-                    }
-                    decos.push(
-                        Decoration.line({
-                            class: classes.join(' '),
-                            attributes,
-                        }).range(line.from)
-                    );
-                }
-
-                // 复制按钮：渲染态由 plugin.ts 的主遍历挂上，这里必须补一个一样的。
-                // 两条路是互斥的（主遍历跳过聚焦块、这里只管聚焦块），不会挂重；
-                // 少了它，光标一进代码块（或一拖选）按钮就会消失、再点走又冒出来。
-                const codeContent = extractFencedCodeContent(node, state);
-                if (codeContent !== null) {
-                    decos.push(
-                        Decoration.widget({
-                            widget: new CodeBlockCopyWidget(
-                                codeContent,
-                                extractFencedCodeLanguage(node, state)
-                            ),
-                            side: 1,
-                        }).range(startLine.to)
-                    );
-                }
-
-                // 围栏上的 ``` 和语言名在渲染态是隐藏的。
                 //
-                // 判据是「光标在这个代码块里」而不是「光标在围栏这一行」：能走到这个
-                // 分支就说明这一块正被聚焦（这个函数只算聚焦区间），所以**直接展开**。
-                // 按行判断的老写法有个坑：点代码正文时围栏继续藏着，用户看到的是一段
-                // 悬空的代码，不知道自己在编辑代码块；而且点围栏行和点正文行结果不一样，
-                // 规则也不统一。现在点哪儿都是「正文连同前后 ``` 一起进文本模式」。
-                node.getChildren('CodeMark').forEach((mark) => {
-                    if (mark.from < mark.to) {
-                        decos.push(srcMarkActiveDeco.range(mark.from, mark.to));
-                    }
-                });
-                node.getChildren('CodeInfo').forEach((mark) => {
-                    if (mark.from < mark.to) {
-                        decos.push(srcMarkActiveDeco.range(mark.from, mark.to));
-                    }
+                // 折叠相关的按钮 / 隐藏行也走同一份外壳逻辑：收起后的代码块
+                // 光标点进去仍然保持收起，不会因为聚焦就整块弹开。
+                collectCodeBlockChrome(state, decos, node, {
+                    fenceMarks: 'reveal',
                 });
                 return false;
             }

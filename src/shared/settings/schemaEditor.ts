@@ -36,6 +36,14 @@ export const EDITOR_SECTIONS: SettingSection[] = [
                 default: true,
             },
             {
+                key: 'rememberReadingPosition',
+                label: '记住每个文件的阅读位置',
+                description:
+                    '按项目记录每个文件最后看到的位置，下次打开时自动回到那里；实时 / 阅读 / 源码三种模式共用同一份位置。',
+                control: 'toggle',
+                default: true,
+            },
+            {
                 key: 'smartUrlPaste',
                 label: '粘贴网址自动转链接',
                 description: '粘贴单独的 URL 时自动包裹成 Markdown 链接文字。',
@@ -326,7 +334,7 @@ export const EDITOR_SECTIONS: SettingSection[] = [
                 key: 'inlineCodeColor',
                 label: '行内代码文字色',
                 description:
-                    '行内代码（`文字`）的文字色；留空 = 跟随主题，与代码块配色保持一致。',
+                    '行内代码（`文字`）的文字色；留空 = 跟随代码块的文字色（默认继承正文），与代码块保持一致。',
                 control: 'color',
                 default: '',
             },

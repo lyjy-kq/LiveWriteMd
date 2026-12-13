@@ -21,6 +21,11 @@ export const CANVAS_CSS = `
 #mindmap[hidden] {
     display: none !important;
 }
+/* 画布容器会被程序化聚焦（点击节点时把键盘焦点拉回 webview，见
+   MindMapApp.onContainerPointerDownFocus）：不要画焦点框 */
+#mindmap:focus {
+    outline: none;
+}
 
 /* =================================================================
  * 自研画布（engine/canvas.ts）

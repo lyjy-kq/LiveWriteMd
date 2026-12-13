@@ -33,6 +33,7 @@ import { codeBlockSelectionPlugin } from './extensions/livePreview/decor/codeBlo
 import { createLivePreviewExtension } from './extensions/livePreview/index.js';
 import { tableRemeasureEffect } from './extensions/livePreview/state.js';
 import { gutterFold } from './extensions/gutterFold.js';
+import { codeFoldDocMapper } from './extensions/livePreview/decor/codeFold.js';
 import { listEnterExtension } from './extensions/listEnter.js';
 import { autoDashListIndent } from '../editing/markdownLayout.js';
 import { settingsState } from '../settings/settingsState.js';
@@ -132,6 +133,7 @@ export function createEditorView(editor: CodeMirrorEditor, initialContent: strin
             },
             scroll: (_event: Event, view: EditorView) => {
                 editor.scheduleViewportLineReport(view);
+                editor.scheduleReadingPositionReport(view);
                 return false;
             },
             // Focus support for Viewer Mode (editable: false)
@@ -180,6 +182,9 @@ export function createEditorView(editor: CodeMirrorEditor, initialContent: strin
 
         // History support (undo/redo)
         history(),
+        // 代码折叠的共享状态按源文档行号保存：主编辑器在**所有模式**下
+        // 都要跟着文档变化映射行号（源码模式没有 live 扩展，也要更新）
+        codeFoldDocMapper,
 
         // Search support (Ctrl+F find / Ctrl+H replace) with a top-anchored panel.
         search({ top: true }),

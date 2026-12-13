@@ -184,6 +184,8 @@ export function createDisplay(c: MapCanvas, node: MapNode) : void {
         node.display = null;
     }
     const { doc, sentinel } = c.options.computeDoc(node);
+    // 代码块折叠按源文档行号共享：节点的第 1 行对应源文档的哪一行
+    const selfRange = node.data._selfLineRange ?? node.data._lineRange;
     // 节点引用走间接盒子：实例迁移（setData 认领）时只换 current，
     // 避免闭包把旧模型节点（乃至整棵旧树）挂住不放。
     const nodeRef = { current: node };
@@ -192,6 +194,7 @@ export function createDisplay(c: MapCanvas, node: MapNode) : void {
         headingNumber: node.kind === 'heading' ? node.data._headingNumber ?? null : null,
         listNumbers: node.data._listNumber ? new Map([[0, node.data._listNumber]]) : undefined,
         sentinel,
+        codeFoldSourceLineOffset: selfRange?.fromLine,
         theme: c.options.getTheme(),
         codeLanguages: c.options.codeLanguages,
         // 显示态按钮（mermaid 宽度、表格加行/列）改了本地文档后，

@@ -113,6 +113,8 @@ export function handleExpandChange(app: MindMapApp, uid: string, expanded: boole
     } else {
         app.collapsedUids.add(uid);
     }
+    // 展开状态变了：写回 workspaceState，下次打开文件保持一致
+    app.notifyViewStateChange();
 }
 
 
@@ -126,4 +128,5 @@ export function expandAllNodes(app: MindMapApp) : void {
     };
     walk(app.currentTree);
     app.canvas.expandAll();
+    app.notifyViewStateChange();
 }

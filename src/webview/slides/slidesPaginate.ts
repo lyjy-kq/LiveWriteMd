@@ -23,6 +23,7 @@ import type {
     SlideBlock,
     SlideItem,
     SlidePage,
+    SourceSpan,
 } from './slidesModel.js';
 import {
     dedentText,
@@ -77,6 +78,131 @@ const SPLITTABLE = new Set(['code', 'para', 'quote']);
 
 /** 媒体节点：单独成页时可以和相邻解释文字 / 同级列表合并。 */
 const MEDIA_KINDS = new Set(['table', 'image', 'mermaid', 'code']);
+
+/** 一段页面实际消费的源行。只用于定位，不参与回写。 */
+function sourceSpansOf(
+    title: SlideBlock | undefined,
+    blocks: readonly SlideBlock[]
+): SourceSpan[] {
+    const spans: SourceSpan[] = [];
+    if (title) spans.push({ first: title.fromLine, last: title.toLine });
+    for (const block of blocks) {
+        // 合成围栏不是原文内容；它的行区间已经指向真实代码行。
+        spans.push({ first: block.fromLine, last: block.toLine });
+    }
+    return spans
+        .filter((span) => span.last >= span.first)
+        .sort((a, b) => a.first - b.first || a.last - b.last)
+        .reduce<SourceSpan[]>((merged, span) => {
+            const last = merged[merged.length - 1];
+            if (last && span.first <= last.last + 1) {
+                last.last = Math.max(last.last, span.last);
+            } else {
+                merged.push({ ...span });
+            }
+            return merged;
+        }, []);
+}
+
+/**
+ * 校验特殊版式能否完整表达这一逻辑页。
+ *
+ * 金句 / 大数字 / 结束页以前只把“第一个正文块”塞进页面，作者多写
+ * 一段时其余内容会静默消失。无法完整表达时统一退回正文流，页面数
+ * 变多但内容不丢；最终版式仍会标记作者请求，工具栏可据此解释降级。
+ */
+function resolvePageLayout(
+    slide: LogicalSlide,
+    requested: LayoutKind
+): { layout: LayoutKind; fallbackReason?: string } {
+    const blockCount = slide.blocks.length;
+    const first = slide.blocks[0];
+    const singleSegment = slide.segments.length <= 1;
+
+    if (requested === 'cover' && blockCount > 0) {
+        return { layout: 'content', fallbackReason: '封面只能承载标题和副标题' };
+    }
+    if (requested === 'section' && blockCount > 0) {
+        return { layout: 'content', fallbackReason: '章节页需要只含标题' };
+    }
+    if (requested === 'end' && blockCount > 0) {
+        return { layout: 'content', fallbackReason: '结束页需要只含标题' };
+    }
+    if (requested === 'statement') {
+        if (
+            blockCount !== 1 ||
+            !singleSegment ||
+            !first ||
+            (first.kind !== 'para' && first.kind !== 'quote')
+        ) {
+            return {
+                layout: 'content',
+                fallbackReason: '金句需要单个段落或引用',
+            };
+        }
+    }
+    if (requested === 'fact') {
+        if (blockCount !== 1 || !singleSegment || first?.kind !== 'para') {
+            return {
+                layout: 'content',
+                fallbackReason: '大数字需要单个段落',
+            };
+        }
+    }
+    if (requested === 'media') {
+        if (
+            blockCount !== 1 ||
+            !first ||
+            !MEDIA_KINDS.has(first.kind)
+        ) {
+            return { layout: 'content', fallbackReason: '媒体页需要单个媒体块' };
+        }
+    }
+    if (requested === 'quote' && (blockCount !== 1 || first?.kind !== 'quote')) {
+        return { layout: 'content', fallbackReason: '引用页需要单个引用块' };
+    }
+    if (requested === 'code' && (blockCount !== 1 || first?.kind !== 'code')) {
+        return { layout: 'content', fallbackReason: '代码页需要单个代码块' };
+    }
+    if (requested === 'image-split') {
+        const hasImage = slide.blocks.some((block) => block.kind === 'image');
+        const hasText = slide.blocks.some(
+            (block) => block.kind === 'para' || block.kind === 'list'
+        );
+        if (!hasImage || !hasText) {
+            return {
+                layout: 'content',
+                fallbackReason: '半幅图需要图片和说明文字',
+            };
+        }
+    }
+    if (requested === 'two-column') {
+        const hasMedia = slide.blocks.some(
+            (block) => block.kind === 'image' || block.kind === 'mermaid'
+        );
+        const hasText = slide.blocks.some(
+            (block) =>
+                block.kind === 'para' ||
+                block.kind === 'list' ||
+                block.kind === 'quote'
+        );
+        if (!hasMedia || !hasText) {
+            return {
+                layout: 'content',
+                fallbackReason: '图文双栏需要图片和文字',
+            };
+        }
+    }
+    return { layout: requested };
+}
+
+/** 版式菜单预览使用；与正式分页共享同一套降级判定。 */
+export function previewLayoutResolution(
+    slide: LogicalSlide,
+    requested: LayoutKind
+): { layout: LayoutKind; fallbackReason?: string } {
+    return resolvePageLayout(slide, requested);
+}
 
 /** 能作为「解释文字」被媒体带进同一页的节点（标题不算）。 */
 const TEXT_KINDS = new Set(['para', 'quote']);
@@ -835,6 +961,8 @@ export function paginateDeck(
             continued: false,
             fitScales: new Map(),
             overflow: false,
+            sourceSpans: [],
+            requestedLayout: 'cover',
         });
     }
 
@@ -853,12 +981,18 @@ export function paginateDeck(
     const lastIndex = deck.logical.length - 1;
     for (let slideIndex = 0; slideIndex < deck.logical.length; slideIndex += 1) {
         const slide = deck.logical[slideIndex];
-        let layout: LayoutKind = layoutOf(slide, deck.slideLevel);
+        const requestedLayout: LayoutKind = layoutOf(slide, deck.slideLevel);
+        let layout: LayoutKind = requestedLayout;
+        let fallbackReason: string | undefined;
         // 结束页自动判定放在分页层：只有这里知道「是不是最后一页」。
         // 显式覆盖优先，不再被自动判定改写。
         if (!slide.layoutOverride && isEndSlide(slide, slideIndex === lastIndex)) {
             layout = 'end';
+            fallbackReason = undefined;
         }
+        const resolved = resolvePageLayout(slide, layout);
+        layout = resolved.layout;
+        fallbackReason = resolved.fallbackReason;
         const titleBlock = slide.heading;
         const titleFont = titleBlock
             ? titleFontSize(titleBlock.level ?? 2, deck.slideLevel)
@@ -884,6 +1018,16 @@ export function paginateDeck(
                 continued: false,
                 fitScales: new Map(),
                 overflow: false,
+                sourceSpans: sourceSpansOf(
+                    titleBlock,
+                    layout === 'cover' ||
+                        layout === 'section' ||
+                        layout === 'end'
+                        ? []
+                        : (slide.segments[0] ?? slide.blocks)
+                ),
+                requestedLayout,
+                fallbackReason,
             });
             continue;
         }
@@ -905,6 +1049,12 @@ export function paginateDeck(
                     continued: !firstPage,
                     fitScales: new Map(),
                     overflow: false,
+                    sourceSpans: sourceSpansOf(
+                        firstPage ? titleBlock : undefined,
+                        segment
+                    ),
+                    requestedLayout,
+                    fallbackReason,
                 });
                 firstPage = false;
             }
@@ -961,6 +1111,10 @@ export function paginateDeck(
                           chunk.fitByItem
                       );
                 const isFirst = firstPageOfSlide && pi === 0;
+                const columnFallback =
+                    !chunk.columns && requestedLayout === 'list-columns'
+                        ? '同级节点无法组成双栏，已按单列排版'
+                        : undefined;
 
                 pages.push({
                     logicalIndex: slide.index,
@@ -984,6 +1138,12 @@ export function paginateDeck(
                     continued: !isFirst,
                     fitScales: chunk.fitByItem,
                     overflow: chunk.overflow,
+                    sourceSpans: sourceSpansOf(
+                        isFirst ? titleBlock : undefined,
+                        blocks
+                    ),
+                    requestedLayout,
+                    fallbackReason: fallbackReason ?? columnFallback,
                 });
             }
             firstPageOfSlide = false;

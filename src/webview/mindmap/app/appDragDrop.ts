@@ -176,6 +176,8 @@ export function remapUidSets(app: MindMapApp, remap: Map<string, string>) : void
     // 多选集合也要迁移：整体拖动后按旧 uid 留着会指到别的节点
     remapSet(app.multiSelected);
     if (app.selectedUid) app.selectedUid = remap.get(app.selectedUid) ?? app.selectedUid;
+    // uid 变了：收起 / 已出现 / 展开集合都已重定向，同步持久化
+    app.notifyViewStateChange();
 }
 
 

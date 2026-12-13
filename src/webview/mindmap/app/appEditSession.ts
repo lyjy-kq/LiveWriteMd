@@ -332,6 +332,37 @@ export function commitEditSession(app: MindMapApp) : void {
 
 
 /**
+ * 节点编辑态里把剪贴板文字插入 mini-CM。
+ *
+ * 为什么不让浏览器原生 paste 处理：mini-CM 挂在 SVG `<foreignObject>` 里，
+ * VS Code / Electron 对它内部的 Ctrl+V 偶尔不会派发 paste 事件（光标能动、
+ * 能打字，但剪贴板内容就是进不来）。节点级的 Ctrl+V 走的是应用自己的
+ * `readClipboardText`，所以「粘贴节点」一直是好的，只有节点内部文字不行。
+ *
+ * 这里在 window keydown 捕获阶段直接读剪贴板并写进当前会话的 mini-CM，
+ * 行为等价于一次普通粘贴：替换当前选区、进撤销栈、触发 grow。
+ *
+ * @param app 导图应用
+ * @returns 无返回值；剪贴板为空 / 会话已结束时静默跳过
+ */
+export async function pasteTextIntoEditSession(app: MindMapApp) : Promise<void> {
+    const session = app.editSession;
+    if (!session || session.display.destroyed) return;
+    const clip = await app.readClipboardText();
+    if (!clip) return;
+    // 读取剪贴板是异步的：期间可能已经提交 / 换了节点
+    const current = app.editSession;
+    if (!current || current !== session || current.display.destroyed) return;
+    if (!current.display.editing) return;
+    const view = current.display.view;
+    // 剪贴板里的 CRLF / CR 统一成 CM 的 LF
+    const text = clip.replace(/\r\n?/g, '\n');
+    view.focus();
+    view.dispatch(view.state.replaceSelection(text));
+}
+
+
+/**
  * Ctrl/Cmd+S：强制写回 + 保存。
  *
  * 平时的提交靠 blur/Esc；实际用下来 blur 偶尔送不到（见

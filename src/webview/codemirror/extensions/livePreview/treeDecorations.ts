@@ -15,7 +15,6 @@ import { isInlineRenderable, isWithinActiveInline } from './inline/focusMarks.js
 import { isNumberedDashItem } from './listPrefixes.js';
 import { parseInlineImageTag } from './inline/inlineEngine.js';
 import { collectMathSourceRanges } from './math/mathCollect.js';
-import { CODE_BLOCK_LINE_SEPARATOR_STYLE, createCodeBlockHangingIndentStyle, createCodeBlockIndentStyle, getCodeBlockIndentInfo } from './measure/codeIndent.js';
 import { extractFencedCodeContent, extractFencedCodeLanguage, isQuickCardCloseLine } from './measure/sourceParse.js';
 import type { MeasureEnv } from './measure/textMeasure.js';
 import { DEFAULT_MEDIA_WIDTH_PERCENT, measureTrailingWidthAttribute, parseMediaWidthPercent, splitTrailingWidthAttribute } from './mediaWidth.js';
@@ -27,8 +26,12 @@ import type { ILineRange } from './types.js';
 import { HtmlBlockWidget } from './widgets/htmlBlockWidget.js';
 import { ImageWidget, InlineHtmlImageWidget } from './widgets/mediaWidgets.js';
 import { MermaidWidget } from './widgets/mermaidWidget.js';
-import { BulletWidget, CheckboxWidget, CodeBlockCopyWidget, HorizontalRuleWidget } from './widgets/simpleWidgets.js';
-import { indentUnit } from '@codemirror/language';
+import { BulletWidget, CheckboxWidget, HorizontalRuleWidget } from './widgets/simpleWidgets.js';
+import { codeBlockHiddenRanges } from './decor/codeFold.js';
+import {
+    codeBlockBlockDecorations,
+    collectCodeBlockChrome,
+} from './decor/codeBlockChrome.js';
 import { StateField } from '@codemirror/state';
 import type { EditorState } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin } from '@codemirror/view';
@@ -237,6 +240,11 @@ export function applyTreeDecorations(
                 const isMermaidFence =
                     name === 'FencedCode' &&
                     extractFencedCodeLanguage(nodeRef.node, state) === 'mermaid';
+                // 折叠中的代码块：隐藏区间是块级替换，只能从这一遍产出
+                const isFoldedCodeFence =
+                    name === 'FencedCode' &&
+                    !isMermaidFence &&
+                    codeBlockHiddenRanges(state, nodeRef.node).length > 0;
                 const isFoldedItem =
                     name === 'ListItem' &&
                     foldedLinesOf(state).has(state.doc.lineAt(from).from);
@@ -251,6 +259,7 @@ export function applyTreeDecorations(
                 const isHtmlBlock = name === 'HTMLBlock';
                 if (
                     !isMermaidFence &&
+                    !isFoldedCodeFence &&
                     !isFoldedItem &&
                     !isFoldedHeading &&
                     !isIndentedCodeBlock &&
@@ -309,9 +318,16 @@ export function applyTreeDecorations(
                     const isFoldedHeadingNode =
                         name.startsWith('ATXHeading') &&
                         isFoldedOf(state, state.doc.lineAt(from).from);
+                    // 折叠中的代码块同理：隐藏区间必须继续由 block 遍产出，
+                    // 否则光标一进代码块、整块就自己弹开，折叠状态白存
+                    const isFoldedCodeNode =
+                        mode === 'block' &&
+                        name === 'FencedCode' &&
+                        codeBlockHiddenRanges(state, nodeRef.node).length > 0;
                     if (
                         !isFoldedItemNode &&
-                        !isFoldedHeadingNode
+                        !isFoldedHeadingNode &&
+                        !isFoldedCodeNode
                     )
                         return;
                 }
@@ -631,74 +647,22 @@ export function applyTreeDecorations(
                         }
                     }
 
-                    // 普通代码块只保留边框、语言按钮和缩进导引线。
-                    {
-                        const startLine = state.doc.lineAt(from);
-                        const endLine = state.doc.lineAt(to);
-                        for (let ln = startLine.number; ln <= endLine.number; ln++) {
-                            const line = state.doc.line(ln);
-                            const classes = ['cm-md-codeblock'];
-                            const attributes: Record<string, string> = {};
-                            if (ln === startLine.number) {
-                                classes.push('cm-md-codeblock-first');
-                            }
-                            if (ln === endLine.number) {
-                                classes.push('cm-md-codeblock-last');
-                            }
-                            if (ln > startLine.number && ln < endLine.number) {
-                                // Rainbow indent：行首空白的视觉列数（Tab 按
-                                // state.tabSize 的 tab-stop 算），样式函数据此
-                                // 把色带精确停在文字前。首/末行是围栏 ``` 行，不铺。
-                                const indentColumns = getCodeBlockIndentInfo(
-                                    line.text,
-                                    state.tabSize
-                                ).columns;
-                                // 一个缩进单位占几列：默认 indentUnit = 2 空格，
-                                // 色带按它轮换（每按一次 Tab 换一种颜色）。
-                                // indentUnit 允许配成 Tab，那时一个单位宽 = tabSize。
-                                const unitText = state.facet(indentUnit);
-                                const indentUnitColumns =
-                                    unitText.charCodeAt(0) === 9
-                                        ? state.tabSize * unitText.length
-                                        : unitText.length;
-                                classes.push('cm-md-codeblock-indent');
-                                // 续行缩进 = 本行源码缩进 + **一级**（indentUnit）。
-                                // 多出来的一级只做排版，不铺彩虹色带：
-                                // 色带仍然只覆盖真实的行首空白列（indentColumns）。
-                                const hangingColumns = indentColumns + indentUnitColumns;
-                                const styleParts = [
-                                    // 内容盒右移了 hangingColumns 列，色带坐标补偿回去
-                                    createCodeBlockIndentStyle(
-                                        indentColumns,
-                                        indentUnitColumns,
-                                        hangingColumns
-                                    ),
-                                ];
-                                const hanging = createCodeBlockHangingIndentStyle(hangingColumns);
-                                if (hanging) styleParts.push(hanging);
-                                // 源码行之间的细分隔线：折行片段归到同一行尾部，
-                                // 不会在片段之间画线
-                                styleParts.push(CODE_BLOCK_LINE_SEPARATOR_STYLE);
-                                attributes.style = styleParts.join('; ');
-                            }
-                            decos.push(
-                                Decoration.line({
-                                    class: classes.join(' '),
-                                    attributes,
-                                }).range(line.from)
-                            );
+                    // 普通代码块：折叠的隐藏区间只能由 block 这一遍产出
+                    if (mode === 'block') {
+                        for (const deco of codeBlockBlockDecorations(state, syntaxNode)) {
+                            decos.push(deco);
                         }
-                        const codeContent = extractFencedCodeContent(nodeRef.node, state);
-                        if (codeContent !== null) {
-                            decos.push(
-                                Decoration.widget({
-                                    widget: new CodeBlockCopyWidget(codeContent, language),
-                                    side: 1,
-                                }).range(startLine.to)
-                            );
-                        }
+                        // 子节点不用再遍历：这一遍只负责块级隐藏
+                        return false;
                     }
-                    break;
+
+                    // 渲染态：逐行底色 / 缩进色带 / 复制按钮 / 折叠按钮，
+                    // 以及把围栏 ``` 与语言名压 0 宽藏起来，全部由共用外壳产出
+                    collectCodeBlockChrome(state, decos, syntaxNode, {
+                        fenceMarks: 'hide',
+                    });
+                    // 围栏标记已经由外壳处理，不再下探子节点（否则会重复隐藏）
+                    return false;
                 }
 
                 // === INLINE STYLING ===

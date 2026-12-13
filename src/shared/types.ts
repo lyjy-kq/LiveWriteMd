@@ -7,6 +7,8 @@
 
 import type { SearchHistoryState } from './searchHistory.js';
 import type { SettingValue } from './settings/index.js';
+import type { ReadingPosition } from './readingPosition.js';
+import type { PersistentViewState } from './viewState.js';
 
 // =============================================================================
 // 基础消息
@@ -81,6 +83,10 @@ export interface InitMessage extends BaseMessage {
     outlineWidth?: number;
     /** 兼容旧版本字段名。 */
     outlinePanelWidth?: number;
+    /** 该项目下这个文件上次的阅读位置；未开启记住阅读位置时缺省。 */
+    readingPosition?: ReadingPosition;
+    /** 该项目下这个文件的折叠 / 导图展开状态（视图状态持久化）。 */
+    viewState?: PersistentViewState;
     /** 搜索/替换历史状态。 */
     searchHistory: SearchHistoryState;
 }
@@ -232,6 +238,31 @@ export interface SearchHistoryChangeMessage extends BaseMessage {
 }
 
 /**
+ * 阅读位置变更消息（Webview -> 扩展）。
+ *
+ * 只带三个与模式无关的参数，扩展侧按当前项目（workspaceState）持久化。
+ */
+export interface ReadingPositionChangeMessage extends BaseMessage {
+    /** 消息类型。 */
+    type: 'readingPositionChange';
+    /** 最新阅读位置。 */
+    position: ReadingPosition;
+}
+
+/**
+ * 视图状态变更消息（Webview -> 扩展）。
+ *
+ * 折叠 / 导图展开状态变化时防抖上报；扩展侧按当前项目（workspaceState）
+ * 与已有记录合并后持久化。字段缺省表示「这次没变，不要覆盖」。
+ */
+export interface ViewStateChangeMessage extends BaseMessage {
+    /** 消息类型。 */
+    type: 'viewStateChange';
+    /** 最新视图状态（部分更新）。 */
+    state: PersistentViewState;
+}
+
+/**
  * 单项设置更新消息（Webview -> 扩展）。
  * 设置面板改动后发给扩展持久化。
  */
@@ -254,6 +285,13 @@ export interface SlidesFullscreenMessage extends BaseMessage {
     fontSize: number;
 }
 
+/** 从当前幻灯片会话导出逐页 PDF；content 已剔除讲稿与快速卡片。 */
+export interface SlidesExportPdfMessage extends BaseMessage {
+    type: 'slidesExportPdf';
+    content: string;
+    title?: string;
+}
+
 /**
  * Webview -> 扩展 的消息联合类型。
  */
@@ -263,11 +301,14 @@ export type WebviewToExtensionMessage =
     | ReadyMessage
     | ErrorMessage
     | SearchHistoryChangeMessage
+    | ReadingPositionChangeMessage
+    | ViewStateChangeMessage
     | OutlineWidthChangeMessage
     | FontScaleChangeMessage
     | EditorActionMessage
     | UpdateSettingMessage
     | SlidesFullscreenMessage
+    | SlidesExportPdfMessage
     | SaveImageMessage;
 
 // =============================================================================
