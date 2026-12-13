@@ -346,7 +346,8 @@ function classify(
         if (text.startsWith('$$') && text.endsWith('$$') && text.length > 4) {
             return { kind: 'math' };
         }
-        if (/^!\[[^\]]*\]\([^)]+\)$/.test(text)) {
+        // 带宽度标记的独立图片也要参与图文排版和图片高度适配。
+        if (/^!\[[^\]]*\]\([^)]+\)(?:\s*\{width=\d+%\})?$/.test(text)) {
             return { kind: 'image' };
         }
         return { kind: 'para' };
@@ -1028,37 +1029,41 @@ export function setSlideTypographyMode(mode: SlidesTypography): void {
     slideTypographyMode = mode === 'projection' ? 'projection' : 'editor';
 }
 
-/** 标题字号：跟 live 走时与正文同基准（标题的放大由 live 的 hN CSS 负责）。 */
+/** 页标题采用最终视觉字号，测量和展示时都不再叠乘编辑器的标题比例。 */
 export function titleFontSize(level: number, slideLevel: number): number {
     if (slideTypographyMode === 'projection') {
-        if (level === 1) return slideLevel === 2 ? 52 : 44;
-        return 40;
+        return level === 1 ? 42 : 38;
     }
-    if (slideBodyFontPx !== null) return slideBodyFontPx;
+    if (slideBodyFontPx !== null) {
+        return Math.max(26, Math.round(slideBodyFontPx * (level === 1 ? 1.8 : 1.6)));
+    }
     // 章节页 42；只有一级标题时 34；内容页标题 30
     if (level === 1) return slideLevel === 2 ? 42 : 34;
     return 30;
 }
 
-/**
- * 正文块的基准字号。
- *
- * 跟 live 走时所有块共用同一个基准（和 live 正文完全一致，标题 / 代码的
- * 字号差异交给 live 的 CSS）；没有注入时退回 deck 的设计字号。
- */
-export function bodyFontSize(block: { kind: BlockKind; level?: number }): number {
+/** 识别独立编号图注，表注。测量和分页共用这条规则。 */
+export function isSlideCaption(block: { kind: BlockKind; source?: string }): boolean {
+    return block.kind === 'para' &&
+        /^(?:\*\*|__)?(?:图|表|figure|fig\.|table)\s*\d+(?:[.\-]\d+)*[\s.、:：*]/i.test(block.source ?? '');
+}
+
+/** 投影档按块类型定字号，编辑器档沿用 live 的正文基准。 */
+export function bodyFontSize(block: { kind: BlockKind; level?: number; source?: string }): number {
     if (slideTypographyMode === 'projection') {
+        // 单独成段的编号图注、表注降一档，给图表本身留出更多空间。
+        if (isSlideCaption(block)) return 22;
         switch (block.kind) {
             case 'heading':
-                return (block.level ?? 3) <= 3 ? 32 : 26;
+                return (block.level ?? 3) <= 3 ? 31 : 28;
             case 'code':
                 return 22;
             case 'table':
-                return 24;
+                return 23;
             case 'quote':
-                return 32;
+                return 29;
             default:
-                return 28;
+                return 26;
         }
     }
     if (slideBodyFontPx !== null) return slideBodyFontPx;

@@ -42,7 +42,7 @@ export function firstSourceLine(page: SlidePage | undefined): number | null {
 }
 
 /** 取页首之前最近的标题路径，手动换页、自动续页和分栏都按源行定位。 */
-export function pageBreadcrumbs(deck: Deck, page: SlidePage, fileTitle: string): string[] {
+export function pageBreadcrumbs(deck: Deck, page: SlidePage): string[] {
     const line = firstSourceLine(page);
     if (line === null) return [];
     const paths = deck.headingPaths;
@@ -54,8 +54,8 @@ export function pageBreadcrumbs(deck: Deck, page: SlidePage, fileTitle: string):
         else high = mid;
     }
     const labels = paths[low - 1]?.labels ?? [];
-    const root = deck.meta.title?.trim() || fileTitle.trim();
-    // 文件名、封面标题与首个标题同名时只展示一次。
+    // 只展示文稿标题和正文标题；没有 front matter 标题时直接从标题层级开始。
+    const root = deck.meta.title?.trim() || '';
     return root && root !== labels[0] ? [root, ...labels] : labels.slice();
 }
 

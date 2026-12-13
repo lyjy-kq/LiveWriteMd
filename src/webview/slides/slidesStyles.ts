@@ -42,33 +42,100 @@ const SLIDES_CSS = `
     flex: 0 0 auto;
     display: flex;
     align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 3px;
     padding: 5px 12px;
     border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.22));
     background: var(--vscode-editor-background);
     font-size: 12px;
     user-select: none;
-    overflow-x: auto;
+    /* 下拉菜单是工具栏的子元素。这里不能出现滚动容器，否则菜单会被
+       横向滚动区域连同纵向溢出一起裁掉，看起来像点击无效。 */
+    overflow: visible;
+    position: relative;
+    z-index: 32;
+    --slides-ui-hover: var(--vscode-toolbar-hoverBackground, rgba(128,128,128,.16));
+    --slides-ui-focus: var(--vscode-focusBorder, #3984d9);
 }
 .slides-toolbar button {
     font: inherit;
-    color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
-    background: var(--vscode-button-secondaryBackground, transparent);
-    border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.3));
-    border-radius: 4px;
-    padding: 2px 8px;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+    height: 28px;
+    padding: 0 8px;
     cursor: pointer;
+    flex: 0 0 auto;
 }
-.slides-toolbar button:hover {
-    background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.16));
+.slides-toolbar button:hover, .slides-toolbar button[aria-expanded="true"] {
+    background: var(--slides-ui-hover);
+}
+.slides-toolbar :is(button, input):focus-visible {
+    outline: 1px solid var(--slides-ui-focus);
+    outline-offset: 1px;
+}
+.slides-divider {
+    width: 1px;
+    height: 15px;
+    margin: 0 6px;
+    background: var(--vscode-panel-border, rgba(128,128,128,.3));
+}
+.slides-toolbar button[data-action="fullscreen"] {
+    background: var(--vscode-button-background, #236ac8);
+    color: var(--vscode-button-foreground, white);
+    width: 34px;
+}
+.slides-toolbar button[data-action="fullscreen"]:hover {
+    background: var(--vscode-button-hoverBackground, #305fb4);
+}
+.slides-toolbar .slides-icon-button {
+    position: relative;
+    width: 28px;
+    min-width: 28px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+.slides-icon {
+    width: 18px;
+    height: 18px;
+    display: block;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+}
+.slides-toolbar .slides-icon-button[data-count]:not([data-count=""])::after {
+    content: attr(data-count);
+    position: absolute;
+    top: -4px;
+    right: -4px;
+    min-width: 13px;
+    height: 13px;
+    padding: 0 3px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    background: var(--vscode-badge-background, var(--vscode-focusBorder, #007acc));
+    color: var(--vscode-badge-foreground, #fff);
+    font-size: 9px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
 }
 .slides-toolbar .slides-pageinfo {
-    width: 48px;
-    min-width: 44px;
-    padding: 2px 5px;
-    border: 1px solid var(--vscode-input-border, var(--vscode-panel-border, rgba(128,128,128,.4)));
-    border-radius: 4px;
-    background: var(--vscode-input-background, transparent);
+    box-sizing: border-box;
+    width: 38px;
+    min-width: 38px;
+    height: 25px;
+    padding: 1px 4px;
+    border: 0;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--vscode-editor-foreground) 8%, transparent);
     color: var(--vscode-input-foreground, var(--vscode-foreground));
     font: inherit;
     font-variant-numeric: tabular-nums;
@@ -77,17 +144,24 @@ const SLIDES_CSS = `
 .slides-page-control {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 7px;
 }
 .slides-page-total {
-    min-width: 34px;
+    min-width: 26px;
     color: var(--vscode-descriptionForeground);
     font-variant-numeric: tabular-nums;
 }
 .slides-toolbar .slides-layout {
-    color: var(--vscode-descriptionForeground);
+    display: none;
 }
-.slides-toolbar .slides-spacer { flex: 1 1 auto; }
+.slides-toolbar .slides-spacer { flex: 1 1 12px; }
+.slides-toolbar .slides-status {
+    max-width: 220px;
+    overflow: hidden;
+    color: var(--vscode-descriptionForeground);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
 .slides-menu-note {
     max-width: 240px;
     padding: 5px 9px;
@@ -310,38 +384,64 @@ const SLIDES_CSS = `
 .slides-menu {
     position: relative;
     display: inline-flex;
+    gap: 3px;
+    flex: 0 0 auto;
 }
 .slides-theme-popover {
     position: absolute;
     right: 0;
     top: calc(100% + 6px);
-    z-index: 30;
-    min-width: 152px;
+    z-index: 120;
+    min-width: 180px;
+    max-height: min(70vh, 520px);
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 2px;
     padding: 4px;
     border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
-    border-radius: 6px;
+    border-radius: 9px;
     background: var(--vscode-editorWidget-background, #252526);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.2);
 }
+.slides-layout-popover { min-width: 210px; }
+.slides-type-popover { min-width: 178px; }
 .slides-theme-popover[hidden] { display: none; }
 .slides-theme-popover button {
     text-align: left;
     border: 1px solid transparent;
     background: transparent;
-    color: var(--vscode-foreground);
-    padding: 4px 9px;
+    color: inherit;
+    padding: 4px 10px;
+    height: 30px;
     border-radius: 4px;
 }
 .slides-theme-popover button:hover {
     background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.16));
 }
 .slides-theme-popover button.active {
-    border-color: var(--vscode-focusBorder, #007acc);
-    color: var(--vscode-focusBorder, #007acc);
+    background: color-mix(in srgb, var(--slides-ui-focus) 15%, transparent);
+    font-weight: 600;
 }
+.slides-theme-popover button.active::after {
+    content: '✓';
+    float: right;
+    margin-left: 10px;
+}
+.slides-deck-theme-popover [data-theme]::before {
+    content: '';
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    margin-right: 9px;
+    border: 1px solid rgba(128,128,128,.5);
+    border-radius: 50%;
+    vertical-align: -2px;
+    background: var(--swatch, linear-gradient(90deg, #fcfaf5 50%, #171d27 50%));
+}
+.slides-deck-theme-popover [data-theme="paper"] { --swatch: #fcfaf5; }
+.slides-deck-theme-popover [data-theme="ink"] { --swatch: #171d27; }
+.slides-deck-theme-popover [data-theme="indigo"] { --swatch: #b6c6ec; }
 
 /* 表格右键菜单（增删行列）：贴指针放的 body 级浮层。
    菜单顶部固定有「切换模式」一级菜单；落在表格格子上时再多一组增删行列
@@ -409,6 +509,8 @@ const SLIDES_CSS = `
     opacity: 1;
 }
 #slides.slides-presenting .slides-layout,
+#slides.slides-presenting .slides-divider,
+#slides.slides-presenting .slides-spacer,
 #slides.slides-presenting .slides-status { display: none; }
 #slides.slides-presenting [data-action="overview"],
 #slides.slides-presenting [data-action="layout"],
@@ -494,11 +596,6 @@ const SLIDES_CSS = `
        不再写死 1.5em / 0.9，否则同一段文字在两种视图里排版不同。 */
     --livewritemd-media-width: 100%;
     --livewritemd-media-center-align: left;
-    /*
-     * 标题样式跟 live 走：不要覆盖 --livewritemd-hN-color / hN-size。
-     * live 的标题色板、字号层级与用户设置由 mini-CM 原样渲染；
-     * deck 只负责页面背景、留白与强调色（标题下的色条）。
-     */
 }
 .slides-measure {
     /* 字体族同样继承根设置，不要在测量层再自引用一遍（见 .slide-page） */
@@ -507,6 +604,59 @@ const SLIDES_CSS = `
        不再写死 1.5em / 0.9，否则同一段文字在两种视图里排版不同。 */
     --livewritemd-media-width: 100%;
     --livewritemd-media-center-align: left;
+}
+/* 标题、强调、图表共用主题色。排版相关规则同时作用于离屏测量和画布。 */
+#slides :is(.slide-page, .slides-measure) {
+    --livewritemd-body-color-light: var(--deck-fg);
+    --livewritemd-body-color-dark: var(--deck-fg);
+    --livewritemd-heading-weight-1: 600;
+    --livewritemd-heading-weight: 600;
+    --livewritemd-bold-weight: 600;
+    --livewritemd-bold-color: color-mix(in srgb, var(--deck-accent) 82%, var(--deck-fg));
+    --livewritemd-italic-color: var(--deck-link);
+    --livewritemd-bullet-color: var(--deck-accent);
+    --livewritemd-link-color: var(--deck-link);
+    --livewritemd-quote-border-color: var(--deck-accent);
+    --livewritemd-quote-text-color: color-mix(in srgb, var(--deck-fg) 84%, var(--deck-muted));
+    --livewritemd-table-border-color: var(--deck-border);
+    --livewritemd-table-header-background: color-mix(in srgb, var(--deck-accent) 9%, var(--deck-bg));
+    --livewritemd-table-stripe-background: color-mix(in srgb, var(--deck-fg) 3%, var(--deck-bg));
+    --livewritemd-table-selected-background: var(--deck-selection);
+}
+#slides .slide-block .cm-editor { font-family: ${FONT_STACK}; color: var(--deck-fg); }
+#slides.slides-projection-type :is(.slide-page, .slides-measure) {
+    --livewritemd-line-height: 1.5em;
+    --livewritemd-line-height-base: 1.5em;
+}
+#slides .slide-block .cm-md-heading {
+    color: var(--deck-fg);
+    font-weight: 600;
+    line-height: 1.32;
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+}
+#slides .slide-title-block .cm-md-heading,
+#slides.slides-projection-type .slide-block .cm-md-heading { font-size: 1em; }
+#slides .slide-title-block .cm-content { line-height: 1.32em; }
+#slides .slide-title-block .cm-line { padding-inline: 0; }
+#slides .slide-block .cm-md-heading-prefix:not(.is-source) { color: var(--deck-accent); }
+#slides .slide-block .cm-md-heading .cm-md-bold { color: inherit; }
+#slides .slide-block :is(.cm-md-link, .cm-md-file-link) {
+    text-decoration-thickness: 1px;
+    text-decoration-color: color-mix(in srgb, currentColor 42%, transparent);
+    text-underline-offset: 0.17em;
+}
+#slides .slide-block .cm-md-indent { background-image: none !important; }
+#slides .slide-block .cm-md-tcell {
+    border-inline-color: transparent;
+    font-variant-numeric: tabular-nums;
+}
+#slides .slide-block .cm-md-table-header .cm-md-tcell {
+    color: var(--deck-fg);
+    border-top-color: color-mix(in srgb, var(--deck-accent) 48%, var(--deck-bg));
+}
+#slides.slides-presenting :is(.cm-md-preview-actions, .cm-md-codeblock-copy) {
+    visibility: hidden !important;
 }
 .slide-page * { box-sizing: border-box; }
 .slide-page .cm-editor { background: transparent; }
@@ -555,7 +705,7 @@ const SLIDES_CSS = `
     content: '';
     position: absolute;
     inset: 24px;
-    border: 1px solid color-mix(in srgb, var(--deck-accent) 24%, transparent);
+    border: 1px solid color-mix(in srgb, var(--deck-fg) 14%, transparent);
     border-radius: 3px;
     pointer-events: none;
 }
@@ -564,7 +714,7 @@ const SLIDES_CSS = `
     position: absolute;
     inset: 22px;
     pointer-events: none;
-    --frame-line: color-mix(in srgb, var(--deck-accent) 50%, transparent);
+    --frame-line: color-mix(in srgb, var(--deck-accent) 38%, transparent);
     /* 四角各一条横 + 一条竖，八个渐变叠出 L 形角标 */
     background:
         linear-gradient(var(--frame-line), var(--frame-line)) left top / 30px 1.5px no-repeat,
@@ -593,14 +743,6 @@ const SLIDES_CSS = `
     height: 0 !important;
     overflow: hidden !important;
 }
-/*
- * 这里刻意不覆盖 live 渲染的内部结构（圆点位置、rainbow indent、复制 /
- * 缩放按钮）：PPT 块就是主编辑器那套 mini-CM，显示 ↔ 编辑的切换必须和
- * 正文里一样，否则点一下列表圆点会横跳、代码复制按钮也会凭空消失。
- * 列表缩进色带的几何由 listIndentDecorations 按块内真实字体测量并写成
- * 行内样式，字号放大到 28/30px 时宽度/行高会跟着一起放大 —— 直接沿用
- * live 的结果即可，不要在这里关掉或另写一套。
- */
 /*
  * 列表圆点跟随正文字号缩放。
  *
@@ -634,12 +776,16 @@ const SLIDES_CSS = `
 .slide-page.layout-media .cm-md-image-wrapper { max-width: 100%; }
 .slide-block.kind-mermaid .cm-md-mermaid-wrapper { background: transparent !important; }
 /*
- * 图片宽度：幻灯片忽略正文里手调的百分比，改由 fitImageWidths 按页面
- * 可用高度挑一档（100 / 75 / 50 / 25%）。变量只写在图片自己的 wrapper
+ * 图片宽度由 fitImageWidths 按页面实际剩余高度计算。变量只写在图片自己的 wrapper
  * 上，所以同页的 mermaid 仍然按满宽渲染。
  */
 .slide-block .cm-md-image-wrapper {
     max-width: min(100%, var(--lwm-slide-image-width, 100%)) !important;
+}
+/* 控件不遮住图例，鼠标移入或键盘聚焦时恢复。 */
+.slide-block :is(.cm-md-image-wrapper, .cm-md-mermaid-wrapper):not(:hover, :focus-within) .cm-md-preview-actions {
+    opacity: 0;
+    pointer-events: none;
 }
 /*
  * mermaid 仍按页面版式铺满可用宽度：图表缩得太小会看不清节点文字，
@@ -653,8 +799,8 @@ const SLIDES_CSS = `
 .slide-block { position: relative; border-radius: 4px; min-width: 0; box-sizing: border-box; }
 .slide-block-cm { width: 100%; }
 .slide-block:hover {
-    outline: 1px dashed color-mix(in srgb, var(--deck-accent) 45%, transparent);
-    outline-offset: 6px;
+    outline: 1px solid color-mix(in srgb, var(--deck-accent) 20%, transparent);
+    outline-offset: 4px;
 }
 /* 超高块拆出来的只读片段：不给可编辑的 hover 提示 */
 .slide-block-static:hover { outline: none; }
@@ -676,15 +822,38 @@ const SLIDES_CSS = `
     overflow-y: hidden;
 }
 
-.slide-header { flex: 0 0 auto; margin-bottom: 20px; }
+.slide-header { position: relative; flex: 0 0 auto; margin-bottom: 20px; }
 /* 字号以 slidesModel 的 titleFontSize 为准，这里只是 CSS 兜底 */
 .slide-title-block { --livewritemd-editor-font-size: 30px; }
+.slide-cont-badge {
+    position: absolute;
+    top: 22px;
+    right: 72px;
+    pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 25px;
+    height: 20px;
+    padding: 0 7px;
+    background: color-mix(in srgb, var(--deck-accent) 9%, var(--deck-bg));
+    border-radius: 5px;
+    color: var(--deck-accent);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1;
+    letter-spacing: 0.08em;
+}
+.frame-rule .slide-cont-badge { top: 30px; }
+.layout-image-split .slide-cont-badge { right: calc(50% + 56px); }
+.slide-page:has(.overflow-badge) .slide-cont-badge { display: none; }
+/* 短线与上下留白合计 34px，与分页器预留高度一致。 */
 .title-rule {
-    width: 76px;
-    height: 6px;
+    width: 48px;
+    height: 3px;
     border-radius: 3px;
     background: var(--deck-accent);
-    margin-top: 8px;
+    margin-top: 11px;
 }
 .slide-body {
     flex: 1 1 auto;
@@ -712,12 +881,23 @@ const SLIDES_CSS = `
 .slide-list-col { align-content: start; align-items: start; }
 .slide-list-col .col { justify-content: flex-start; }
 .slide-list-col .slide-block { width: 100%; }
+.slide-list-col .col + .col { position: relative; }
+.slide-list-col .col + .col::before {
+    content: '';
+    position: absolute;
+    left: -16px;
+    inset-block: 6px;
+    width: 1px;
+    background: var(--deck-border);
+    pointer-events: none;
+}
 
 /* 图案浮在实际留白内，不参与装页、选区和点击命中。两侧淡出，避免矩形切边。 */
 .slide-end-pattern {
     position: absolute;
     left: 72px;
     color: var(--deck-muted);
+    opacity: .8;
     pointer-events: none;
     user-select: none;
     overflow: clip;
@@ -726,18 +906,17 @@ const SLIDES_CSS = `
 }
 .slide-end-pattern svg { display: block; }
 .slide-end-pattern path { vector-effect: non-scaling-stroke; }
-.slide-page:has(.slide-block:focus-within) .slide-end-pattern { display: none; }
 
 /* 页眉仅使用上方 56px 留白，避开细线框、半幅图片和溢出提示。 */
 .slide-running-head {
     position: absolute;
     left: 72px;
-    right: 72px;
+    right: 117px;
     top: 21px;
     display: flex;
     align-items: center;
     color: var(--deck-muted);
-    font-size: 15px;
+    font-size: 14px;
     line-height: 20px;
     letter-spacing: 0.025em;
     pointer-events: none;
@@ -745,7 +924,7 @@ const SLIDES_CSS = `
 }
 .frame-rule .slide-running-head { top: 29px; }
 .slide-page:has(.overflow-badge) .slide-running-head { right: 180px; }
-.slide-page.layout-image-split .slide-running-head { right: calc(50% + 56px); }
+.slide-page.layout-image-split .slide-running-head { right: calc(50% + 100px); }
 #slides.slides-hide-running-head .slide-running-head,
 .slide-running-head:empty { display: none; }
 .slide-running-head span {
@@ -771,17 +950,16 @@ const SLIDES_CSS = `
 /* 优先给末级标题留出可读宽度，较长的上级标题先省略。 */
 .slide-running-head span:last-child {
     flex-shrink: 0.35;
-    color: var(--deck-accent);
-    font-weight: 600;
+    color: color-mix(in srgb, var(--deck-accent) 70%, var(--deck-muted));
+    font-weight: 500;
 }
 .slide-running-head span:last-child:not(:first-child) { max-width: 60%; }
 .slide-footer {
     position: absolute;
     left: 72px;
     right: 72px;
-    /* 24 = 56 内边距下的 8px 栅格对齐点；页脚仍在 padding 区内，
-       不需要从正文可用高度里扣。 */
-    bottom: 24px;
+    bottom: 21px;
+    line-height: 18px;
     display: flex;
     align-items: baseline;
     justify-content: space-between;
@@ -803,21 +981,24 @@ const SLIDES_CSS = `
     text-overflow: ellipsis;
 }
 .slide-page-no {
-    font-size: 16px;
+    font-size: 14px;
     /* 等宽数字：翻页时页码不左右跳动 */
     font-variant-numeric: tabular-nums;
     color: var(--deck-page);
 }
-.slide-cont-title {
-    font-size: 26px;
-    color: var(--deck-muted);
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-    line-height: 32px;
+.frame-rule .slide-footer { bottom: 30px; }
+.slide-page-no strong { color: var(--deck-fg); font-weight: 600; }
+.slide-page-no::before {
+    content: '';
+    display: inline-block;
+    width: 80px;
+    height: 2px;
+    margin-right: 14px;
+    vertical-align: middle;
+    background: linear-gradient(to right, var(--deck-accent) var(--slide-progress), var(--deck-border) 0);
 }
-.slide-cont-label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.slide-cont-title span:last-child { flex: none; font-size: 17px; }
+.layout-image-split .slide-footer { right: calc(50% + 56px); }
+.layout-image-split .slide-footer-title { max-width: 55%; }
 .overflow-badge {
     position: absolute;
     right: 22px;
@@ -832,15 +1013,28 @@ const SLIDES_CSS = `
 }
 
 /* 章节页 */
-.layout-section { justify-content: center; padding-left: 120px; }
+.layout-section { justify-content: center; padding-inline: 108px; }
 .section-kicker {
+    display: flex;
+    align-items: center;
+    gap: 16px;
     color: var(--deck-accent);
-    font-size: 16px;
-    letter-spacing: 0.2em;
-    margin-bottom: 14px;
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    margin-bottom: 24px;
 }
-.section-inner { width: 100%; }
-.section-inner .slide-title-block { --livewritemd-editor-font-size: 42px; }
+.section-kicker::before {
+    content: '';
+    width: 46px;
+    height: 3px;
+    background: currentColor;
+}
+.section-inner { width: 92%; }
+.slide-page > :is(.cover-inner, .section-inner, .statement-inner, .fact-inner, .end-inner) {
+    flex: none;
+    min-width: 0;
+}
 
 /* 金句页：一句话居中大字，标题降级成 kicker */
 .layout-statement {
@@ -857,7 +1051,8 @@ const SLIDES_CSS = `
     letter-spacing: 0.16em;
     margin-bottom: 28px;
 }
-.layout-statement .slide-block { --livewritemd-line-height: 1.25em; }
+.layout-statement .slide-block { --livewritemd-line-height: 1.38em; --livewritemd-font-weight: 600; }
+.layout-statement .cm-line, .layout-fact .cm-line { text-wrap: balance; }
 /* .lwm-node-display 默认左对齐，金句 / 大数字页要压回居中 */
 .layout-statement .lwm-node-display,
 .layout-statement .cm-line,
@@ -872,45 +1067,21 @@ const SLIDES_CSS = `
     padding: 56px 160px;
 }
 .fact-inner { width: 100%; }
-.layout-fact .slide-block { --livewritemd-line-height: 1.05em; font-weight: 700; }
+.layout-fact .slide-block { --livewritemd-line-height: 1.12em; --livewritemd-font-weight: 700; }
+#slides .layout-fact .slide-block .cm-content { color: var(--deck-accent); font-variant-numeric: tabular-nums; }
 
-/* 半幅图：页面取消内边距；左列文字留白，右列图片满幅裁切 */
+/* 半幅图保留图例和坐标轴，右栏按原图比例居中，多张图依次排列。 */
 .layout-image-split { padding: 0; }
 .layout-image-split .slide-two-col {
     gap: 0;
     align-content: stretch;
+    grid-template-rows: minmax(0, 1fr);
 }
 .layout-image-split .slide-two-col .col { justify-content: center; }
 .layout-image-split .col-text { padding: 64px 56px 64px 72px; }
 .layout-image-split .col-media {
-    position: relative;
-    padding: 0;
-    overflow: hidden;
-}
-/* 图片块铺满整列：绝对定位避免百分比高度在 CM 行盒里解析不了 */
-.layout-image-split .col-media .slide-block.kind-image {
-    position: absolute;
-    inset: 0;
-}
-.layout-image-split .col-media .slide-block.kind-image .cm-editor,
-.layout-image-split .col-media .slide-block.kind-image .cm-scroller,
-.layout-image-split .col-media .slide-block.kind-image .cm-content,
-.layout-image-split .col-media .slide-block.kind-image .cm-line {
-    height: 100%;
-}
-.layout-image-split .col-media .cm-md-image-line,
-.layout-image-split .col-media .cm-md-image-wrapper,
-.layout-image-split .col-media .cm-md-image-content {
-    width: 100%;
-    height: 100%;
-    max-width: none;
-}
-.layout-image-split .col-media .cm-md-image-wrapper { display: block; }
-.layout-image-split .col-media .cm-md-image {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    border-radius: 0;
+    padding: 56px 44px;
+    background: color-mix(in srgb, var(--deck-accent) 5%, var(--deck-bg));
 }
 
 /* 结束页：只有大标题 + 一行署名 */
@@ -919,7 +1090,15 @@ const SLIDES_CSS = `
     align-items: center;
     text-align: center;
 }
-.end-inner { display: flex; flex-direction: column; align-items: center; }
+.end-inner { display: flex; flex-direction: column; align-items: center; max-width: 100%; }
+.end-title::after {
+    content: '';
+    display: block;
+    width: 52px;
+    height: 3px;
+    margin: 26px auto 0;
+    background: var(--deck-accent);
+}
 .end-title {
     font-size: 60px;
     font-weight: 600;
@@ -927,37 +1106,59 @@ const SLIDES_CSS = `
 }
 .end-sub {
     margin-top: 22px;
-    font-size: 20px;
+    font-size: 18px;
     color: var(--deck-muted);
-    letter-spacing: 0.2em;
+    letter-spacing: 0.06em;
 }
 
 /* 封面 */
 .layout-cover {
     justify-content: center;
     align-items: flex-start;
-    padding-left: 120px;
-    background: linear-gradient(135deg, var(--deck-bg) 0%, var(--deck-cover-2) 100%);
+    padding-left: 108px;
+    background: linear-gradient(110deg, var(--deck-bg) 45%, var(--deck-cover-2));
 }
-.cover-inner { max-width: 940px; }
+/* 封面与章节的同心弧线只占右侧，中心留给标题。 */
+.slide-page:is(.layout-cover, .layout-section)::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    width: 700px;
+    height: 700px;
+    right: -414px;
+    bottom: -244px;
+    border-radius: 50%;
+    color: color-mix(in srgb, var(--deck-accent) 17%, transparent);
+    border: 1px solid currentColor;
+    box-shadow: 0 0 0 48px var(--deck-bg), 0 0 0 49px currentColor,
+                0 0 0 96px var(--deck-bg), 0 0 0 97px currentColor;
+    opacity: .68;
+    pointer-events: none;
+}
+.cover-inner { max-width: 950px; }
+.cover-title, .cover-subtitle, .end-title, .statement-kicker {
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+}
 .cover-title {
-    font-size: 76px;
-    line-height: 1.12;
+    font-size: 64px;
+    line-height: 1.26;
     font-weight: 600;
     letter-spacing: -0.012em;
 }
 .cover-rule {
-    width: 120px;
-    height: 8px;
+    width: 68px;
+    height: 4px;
     border-radius: 4px;
     background: var(--deck-accent);
-    margin: 34px 0 26px;
+    margin: 30px 0 24px;
 }
 .cover-subtitle {
-    font-size: 30px;
+    font-size: 28px;
     color: var(--deck-muted);
     line-height: 1.4;
 }
+.cover-meta:not(:has(span)) { display: none; }
 .cover-meta {
     display: flex;
     gap: 22px;
@@ -966,10 +1167,7 @@ const SLIDES_CSS = `
     color: var(--deck-muted);
 }
 
-/* 投影档只调整真正影响远距离阅读的层级；主题和留白保持不变。 */
-#slides.slides-projection-type .cover-title { font-size: 64px; }
-#slides.slides-projection-type .cover-subtitle { font-size: 28px; }
-#slides.slides-projection-type .end-title { font-size: 56px; }
+/* 投影时略微放大页码。 */
 #slides.slides-projection-type .slide-footer,
 #slides.slides-projection-type .slide-page-no { font-size: 15px; }
 
@@ -987,9 +1185,9 @@ const SLIDES_CSS = `
  * color-mix 只在兼容层用，方便以后换 token 值时自动协调。
  */
 .deck-paper {
-    --deck-bg: #faf8f3; --deck-fg: #1f2328; --deck-muted: #6b6f76;
-    --deck-accent: #c2410c; --deck-cover-2: #f1e9dc;
-    --deck-surface: #f2ece1; --deck-border: #ddd2bf;
+    --deck-bg: #fcfaf5; --deck-fg: #252a30; --deck-muted: #706d69;
+    --deck-accent: #b34724; --deck-cover-2: #f3eadc;
+    --deck-surface: #f2eee6; --deck-border: #e0dbd2;
     --deck-link: #9a3412; --deck-code-fg: #1f2328;
     --deck-selection: rgba(194, 65, 12, 0.18); --deck-page: #7a7f86;
 
@@ -1005,9 +1203,9 @@ const SLIDES_CSS = `
     ${tokenVars('light')}
 }
 .deck-indigo {
-    --deck-bg: #eef1fa; --deck-fg: #1c2340; --deck-muted: #5d6684;
-    --deck-accent: #0e7490; --deck-cover-2: #dfe6f7;
-    --deck-surface: #e3e8f8; --deck-border: #cbd4ec;
+    --deck-bg: #f4f6fc; --deck-fg: #202b48; --deck-muted: #616c87;
+    --deck-accent: #086e82; --deck-cover-2: #e0e8fb;
+    --deck-surface: #e9edf8; --deck-border: #d5dceb;
     --deck-link: #0e7490; --deck-code-fg: #1c2340;
     --deck-selection: rgba(14, 116, 144, 0.18); --deck-page: #5d6684;
 
@@ -1023,9 +1221,9 @@ const SLIDES_CSS = `
     ${tokenVars('light')}
 }
 .deck-ink {
-    --deck-bg: #15171c; --deck-fg: #e6e8eb; --deck-muted: #8d94a0;
-    --deck-accent: #7aa2ff; --deck-cover-2: #1e2430;
-    --deck-surface: #1e2430; --deck-border: #2f3745;
+    --deck-bg: #171d27; --deck-fg: #e3e9f1; --deck-muted: #9aa8ba;
+    --deck-accent: #8dbbff; --deck-cover-2: #212d41;
+    --deck-surface: #222d3d; --deck-border: #354253;
     --deck-link: #9db8ff; --deck-code-fg: #e6e8eb;
     --deck-selection: rgba(122, 162, 255, 0.25); --deck-page: #8d94a0;
 

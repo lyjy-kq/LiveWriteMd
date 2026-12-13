@@ -244,11 +244,40 @@ const LAYOUT_ORDER: readonly (LayoutKind | 'auto')[] = [
     'end',
 ];
 
+/** 工具栏统一使用 16px 线性图标，按钮文字放到 title / aria-label。 */
+const TOOLBAR_ICONS = {
+    prev:
+        '<svg class="slides-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>',
+    next:
+        '<svg class="slides-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>',
+    overview:
+        '<svg class="slides-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg>',
+    layout:
+        '<svg class="slides-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M9.5 9.5v10"/></svg>',
+    check:
+        '<svg class="slides-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m8 12 2.5 2.5L16.5 9"/></svg>',
+    theme:
+        '<svg class="slides-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5a8.5 8.5 0 1 0 0 17V3.5Z"/><circle cx="12" cy="12" r="8.5"/></svg>',
+    frame:
+        '<svg class="slides-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/><rect x="8" y="8" width="8" height="8" rx="1"/></svg>',
+    typography:
+        '<svg class="slides-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 10.5 5h3L19 19M7.5 14h9"/></svg>',
+    rehearsal:
+        '<svg class="slides-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h9l4 4v12H6z"/><path d="M15 4v4h4M9 12h6M9 16h5"/></svg>',
+    play:
+        '<svg class="slides-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 9 6-9 6z" fill="currentColor" stroke="none"/></svg>',
+    start:
+        '<svg class="slides-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v14"/><path d="m10 6 8 6-8 6z" fill="currentColor" stroke="none"/></svg>',
+    export:
+        '<svg class="slides-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10m0 0 4-4m-4 4-4-4M5 18h14"/></svg>',
+    rebuild:
+        '<svg class="slides-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>',
+    close:
+        '<svg class="slides-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>',
+} as const;
+
 const PAGE_W = 1280;
 const PAGE_H = 720;
-
-/** 图片自适应宽度的档位：从大到小试，第一档放得下就用它。 */
-const IMAGE_WIDTH_STEPS: readonly number[] = [100, 75, 50, 25];
 
 /** 读取设置面板里的幻灯片选项。 */
 export function readSlidesSettings(): SlidesRuntimeSettings {
@@ -665,49 +694,67 @@ export class SlidesApp {
         this.toolbar = document.createElement('div');
         this.toolbar.className = 'slides-toolbar';
         this.toolbar.innerHTML = `
-            <button type="button" data-action="prev" title="上一页（← / PageUp / 滚轮上滑）">‹ 上一页</button>
+            <button class="slides-icon-button" type="button" data-action="prev"
+                aria-label="上一页" title="上一页（← / PageUp / 滚轮上滑）">${TOOLBAR_ICONS.prev}</button>
             <span class="slides-page-control">
                 <input class="slides-pageinfo" type="text" inputmode="numeric" value="1"
                     aria-label="跳到幻灯片页码" title="输入页码后按 Enter">
                 <span class="slides-page-total">/ –</span>
             </span>
-            <button type="button" data-action="next" title="下一页（→ / PageDown / 空格 / 滚轮下滑）">下一页 ›</button>
-            <button type="button" data-action="overview" title="查看全部页面与内容摘要（O）">总览</button>
+            <button class="slides-icon-button" type="button" data-action="next"
+                aria-label="下一页" title="下一页（→ / PageDown / 空格 / 滚轮下滑）">${TOOLBAR_ICONS.next}</button>
+            <span class="slides-divider" aria-hidden="true"></span>
+            <button class="slides-icon-button" type="button" data-action="overview"
+                aria-label="总览" title="查看全部页面与内容摘要（O）">${TOOLBAR_ICONS.overview}</button>
             <span class="slides-layout"></span>
             <span class="slides-menu slides-layout-menu">
-                <button type="button" data-action="layout" aria-haspopup="true" aria-expanded="false"
-                    title="预览并修改当前逻辑页的版式">版式 ▾</button>
+                <button class="slides-icon-button" type="button" data-action="layout"
+                    aria-label="版式" aria-haspopup="true" aria-expanded="false"
+                    title="版式">${TOOLBAR_ICONS.layout}</button>
                 <div class="slides-theme-popover slides-layout-popover" hidden role="menu"></div>
             </span>
-            <button type="button" data-action="check" title="跳到下一页需要注意的内容">检查</button>
+            <button class="slides-icon-button" type="button" data-action="check"
+                aria-label="检查" title="跳到下一页需要注意的内容">${TOOLBAR_ICONS.check}</button>
             <span class="slides-spacer"></span>
             <span class="slides-status"></span>
             <span class="slides-menu">
-                <button type="button" data-action="theme" aria-haspopup="true" aria-expanded="false" title="选择 deck 主题">主题：自动</button>
-                <div class="slides-theme-popover" hidden role="menu">
+                <button class="slides-icon-button" type="button" data-action="theme"
+                    aria-label="主题" aria-haspopup="true" aria-expanded="false"
+                    title="主题">${TOOLBAR_ICONS.theme}</button>
+                <div class="slides-theme-popover slides-deck-theme-popover" hidden role="menu">
                     <button type="button" data-theme="auto" role="menuitemradio">自动（跟随明暗）</button>
                     <button type="button" data-theme="paper" role="menuitemradio">纸</button>
                     <button type="button" data-theme="ink" role="menuitemradio">墨</button>
                     <button type="button" data-theme="indigo" role="menuitemradio">靛</button>
                 </div>
-                <button type="button" data-action="frame" aria-haspopup="true" aria-expanded="false" title="选择页面边框装饰">边框：无</button>
+                <button class="slides-icon-button" type="button" data-action="frame"
+                    aria-label="边框" aria-haspopup="true" aria-expanded="false"
+                    title="边框">${TOOLBAR_ICONS.frame}</button>
                 <div class="slides-theme-popover slides-frame-popover" hidden role="menu">
                     <button type="button" data-frame="none" role="menuitemradio">无</button>
                     <button type="button" data-frame="rule" role="menuitemradio">细线框</button>
                     <button type="button" data-frame="corners" role="menuitemradio">四角标记</button>
                 </div>
-                <button type="button" data-action="typography" aria-haspopup="true" aria-expanded="false"
-                    title="选择跟随编辑器或投影字号">字号：跟随编辑器</button>
+                <button class="slides-icon-button" type="button" data-action="typography"
+                    aria-label="字号" aria-haspopup="true" aria-expanded="false"
+                    title="字号">${TOOLBAR_ICONS.typography}</button>
                 <div class="slides-theme-popover slides-type-popover" hidden role="menu">
                     <button type="button" data-typography="editor" role="menuitemradio">跟随编辑器</button>
                     <button type="button" data-typography="projection" role="menuitemradio">投影大字号</button>
                 </div>
             </span>
-            <button type="button" data-action="rehearsal" title="显示讲稿、下一页与计时（R）">排练</button>
-            <button type="button" data-action="fullscreen" title="从当前页开始放映（F5）">放映</button>
-            <button type="button" data-action="fullscreen-start" title="从第一页开始放映">从头</button>
-            <button type="button" data-action="export-pdf" title="导出逐页 16:9 PDF">导出 PDF</button>
-            <button type="button" data-action="rebuild" title="重新测量与分页">重排</button>
+            <span class="slides-divider" aria-hidden="true"></span>
+            <button class="slides-icon-button" type="button" data-action="rehearsal"
+                aria-label="排练" title="显示讲稿、下一页与计时（R）">${TOOLBAR_ICONS.rehearsal}</button>
+            <button class="slides-icon-button" type="button" data-action="fullscreen"
+                aria-label="放映" title="从当前页开始放映（F5）">${TOOLBAR_ICONS.play}</button>
+            <button class="slides-icon-button" type="button" data-action="fullscreen-start"
+                aria-label="从头放映" title="从第一页开始放映">${TOOLBAR_ICONS.start}</button>
+            <span class="slides-divider" aria-hidden="true"></span>
+            <button class="slides-icon-button" type="button" data-action="export-pdf"
+                aria-label="导出 PDF" title="导出逐页 16:9 PDF">${TOOLBAR_ICONS.export}</button>
+            <button class="slides-icon-button" type="button" data-action="rebuild"
+                aria-label="重新排版" title="重新测量与分页">${TOOLBAR_ICONS.rebuild}</button>
         `;
         this.pageInfoEl = this.toolbar.querySelector(
             '.slides-pageinfo'
@@ -725,7 +772,7 @@ export class SlidesApp {
             '[data-action="theme"]'
         ) as HTMLElement;
         this.themePopover = this.toolbar.querySelector(
-            '.slides-theme-popover:not(.slides-frame-popover)'
+            '.slides-deck-theme-popover'
         ) as HTMLElement;
         this.frameButton = this.toolbar.querySelector(
             '[data-action="frame"]'
@@ -1940,7 +1987,7 @@ export class SlidesApp {
                 const { wrap, display } = this.createBlockDisplay(
                     request.block,
                     request.font,
-                    '',
+                    request.isTitle ? 'slide-title-block' : '',
                     request.width
                 );
                 host.appendChild(wrap);
@@ -2297,6 +2344,8 @@ export class SlidesApp {
         ) {
             this.renderPage();
         } else {
+            // 页数可能变化而当前页内容没变；工具栏总数也要同步。
+            this.updateChrome();
             this.options.onActiveLineChange?.(this.getCurrentLine0());
         }
         endSpan(span);
@@ -2844,9 +2893,15 @@ export class SlidesApp {
      */
     private pageSignature(page: SlidePage): string {
         return [
+            // 字号档切换后，即使分块相同，缓存里的行内字号和列宽也已过期。
+            this.settings.typography,
+            this.liveBodyFontPx,
+            this.fontSignature,
+            page.titleFont,
             page.logicalIndex,
             page.segmentIndex,
             page.continued,
+            this.deck?.logical[page.logicalIndex]?.heading?.id ?? '',
             page.titleBlock?.id ?? '',
             page.blocks.map((block) => block.id).join('|'),
             page.layout,
@@ -2952,7 +3007,8 @@ export class SlidesApp {
                 footer.className = 'slide-footer';
                 footer.innerHTML =
                     `<span class="slide-footer-title">${this.escapeHtml(this.deckTitle())}</span>` +
-                    `<span class="slide-page-no">${index + 1} / ${this.pages.length}</span>`;
+                    '<span class="slide-page-no"></span>';
+                this.updateFolio(footer, index);
                 el.appendChild(footer);
             }
         }
@@ -3143,14 +3199,15 @@ export class SlidesApp {
     private updatePageHeading(root: HTMLElement, page: SlidePage): void {
         const header = root.querySelector<HTMLElement>('.slide-running-head');
         if (!header || !this.deck) return;
-        const labels = pageBreadcrumbs(this.deck, page, this.title);
-        const continued = root.querySelector<HTMLElement>('.slide-cont-label');
-        if (continued) {
-            // 续页标题紧接在路径下方。末级与它相同时只显示上级路径，
-            // 若页首已经进入更深一层小节，则保留完整面包屑。
+        const labels = pageBreadcrumbs(this.deck, page);
+        // 正文已经渲染了当前标题时，页眉只展示它的上级路径。
+        // 大数字页不渲染标题块，因此保留末级标题作为页面说明。
+        const bodyHasTitle =
+            page.continued ||
+            (!!page.titleBlock && page.layout !== 'fact');
+        if (bodyHasTitle && labels.length > 0) {
             const text = this.pageTitle(page).replace(/（续）$/, '');
-            if (continued.textContent !== text) continued.textContent = text;
-            if (labels.length > 1 && labels[labels.length - 1] === text) labels.pop();
+            if (labels[labels.length - 1] === text) labels.pop();
         }
         const path = labels.join(' › ');
         if (header.getAttribute('aria-label') !== path) {
@@ -3195,6 +3252,17 @@ export class SlidesApp {
         }
     }
 
+    /** 进度线与页码一起更新，导出和翻回缓存页也使用最终页数。 */
+    private updateFolio(footer: HTMLElement, index: number): void {
+        const number = footer.querySelector<HTMLElement>('.slide-page-no');
+        if (!number) return;
+        const total = this.pages.length;
+        const label = `${index + 1} / ${total}`;
+        if (number.textContent === label) return;
+        number.innerHTML = `<strong>${index + 1}</strong> / ${total}`;
+        number.style.setProperty('--slide-progress', `${100 * (index + 1) / total}%`);
+    }
+
     /** 后台补测会改变页首和页码，父标题修改也可能命中原来的缓存页。 */
     private syncPageMargins(): void {
         if (this.pages.length === 0) return;
@@ -3209,8 +3277,7 @@ export class SlidesApp {
             this.markSectionEnd(entry.el, index);
             const title = entry.el.querySelector<HTMLElement>('.slide-footer-title');
             if (title && title.textContent !== this.deckTitle()) title.textContent = this.deckTitle();
-            const no = entry.el.querySelector<HTMLElement>('.slide-page-no');
-            if (no) no.textContent = `${index + 1} / ${this.pages.length}`;
+            this.updateFolio(entry.el, index);
         }
     }
 
@@ -3426,13 +3493,13 @@ export class SlidesApp {
         inner.className = 'section-inner';
         const kicker = document.createElement('div');
         kicker.className = 'section-kicker';
-        kicker.textContent = 'SECTION';
+        kicker.textContent = this.deck?.meta.title || '';
         inner.appendChild(kicker);
         if (page.titleBlock) {
             pending.push({
                 block: page.titleBlock,
                 parent: inner,
-                font: page.titleFont,
+                font: Math.max(48, page.titleFont),
                 width: CONTENT_W,
                 extraClass: 'slide-title-block',
             });
@@ -3440,7 +3507,7 @@ export class SlidesApp {
         stage.appendChild(inner);
     }
 
-    /** 金句页：标题只当 kicker，正文整段 64px 居中。 */
+    /** 金句页使用短标题和居中的引文。 */
     private renderStatement(
         stage: HTMLElement,
         page: SlidePage,
@@ -3451,7 +3518,7 @@ export class SlidesApp {
         if (page.titleBlock) {
             const kicker = document.createElement('div');
             kicker.className = 'statement-kicker';
-            kicker.textContent = plainHeading(page.titleBlock);
+            kicker.textContent = page.titleBlock.headingLabel || plainHeading(page.titleBlock);
             inner.appendChild(kicker);
         }
         const para = page.blocks.find((block) => block.kind === 'para') ?? page.blocks[0];
@@ -3459,8 +3526,8 @@ export class SlidesApp {
             pending.push({
                 block: para,
                 parent: inner,
-                font: 64,
-                width: CONTENT_W,
+                font: 54,
+                width: 960,
             });
         }
         stage.appendChild(inner);
@@ -3484,7 +3551,7 @@ export class SlidesApp {
                 block: para,
                 parent: inner,
                 font: 96,
-                width: CONTENT_W,
+                width: 960,
             });
         }
         stage.appendChild(inner);
@@ -3495,12 +3562,14 @@ export class SlidesApp {
         const inner = document.createElement('div');
         inner.className = 'end-inner';
         const title =
+            page.titleBlock?.headingLabel ||
             plainHeading(page.titleBlock) ||
             this.deck?.meta.title ||
             '谢谢';
+        const signature = [this.deck?.meta.author, this.deck?.meta.date].filter(Boolean).join('  ·  ');
         inner.innerHTML =
             `<div class="end-title">${this.escapeHtml(title)}</div>` +
-            `<div class="end-sub">LIVEWRITEMD</div>`;
+            (signature ? `<div class="end-sub">${this.escapeHtml(signature)}</div>` : '');
         stage.appendChild(inner);
     }
 
@@ -3511,16 +3580,21 @@ export class SlidesApp {
     ): void {
         // 半幅图把标题塞进文字列，页面本身没有内边距，不能再走顶部 header
         const split = page.layout === 'image-split';
+        const continuedHeading =
+            page.continued && page.logicalIndex >= 0
+                ? this.deck?.logical[page.logicalIndex]?.heading
+                : undefined;
         const header = document.createElement('div');
         header.className = 'slide-header';
-        if (!split && page.titleBlock) {
+        const headerTitle = page.titleBlock ?? continuedHeading;
+        if (!split && headerTitle) {
             // 标题也只建一个占位槽：标题块同样是完整 mini-CM，
             // 同步创建要 30~100ms，正好卡在翻页同步段里。
             const slot = document.createElement('div');
             slot.className = 'slide-title-slot';
             header.appendChild(slot);
             pending.push({
-                block: page.titleBlock,
+                block: headerTitle,
                 parent: slot,
                 font: page.titleFont,
                 width: CONTENT_W,
@@ -3529,8 +3603,13 @@ export class SlidesApp {
             const rule = document.createElement('div');
             rule.className = 'title-rule';
             header.appendChild(rule);
-        } else if (!split && page.continued) {
-            header.innerHTML = '<div class="slide-cont-title"><span class="slide-cont-label"></span><span>（续）</span></div>';
+        }
+        // 续页标记放在上边距，与面包屑对齐。标题与首页始终拥有相同宽度。
+        if (page.continued && headerTitle) {
+            const badge = document.createElement('span');
+            badge.className = 'slide-cont-badge';
+            badge.textContent = '续';
+            stage.appendChild(badge);
         }
         if (header.childNodes.length > 0) stage.appendChild(header);
 
@@ -3545,7 +3624,9 @@ export class SlidesApp {
 
         const addBlock = (block: SlideBlock, column?: HTMLElement): void => {
             // 半栏页的块按半栏宽分表格列；整页按内容宽
-            const blockWidth = column ? COLUMN_W : CONTENT_W;
+            const blockWidth = column
+                ? split && column.classList.contains('col-text') ? 512 : COLUMN_W
+                : CONTENT_W;
             // 分栏用的合成块带 #L / #R 后缀，缩放比例记在原块 id 上
             const fit =
                 page.fitScales.get(block.id) ??
@@ -3581,12 +3662,13 @@ export class SlidesApp {
 
             // 半幅图：标题作为文字列的第一个块（页面 padding 为 0，
             // 不能再用顶部 header，否则标题会顶到页面边缘）。
-            if (split && page.titleBlock) {
+            const splitTitle = page.titleBlock ?? continuedHeading;
+            if (split && splitTitle) {
                 pending.push({
-                    block: page.titleBlock,
+                    block: splitTitle,
                     parent: left,
                     font: page.titleFont,
-                    width: COLUMN_W,
+                    width: 512,
                     extraClass: 'slide-title-block',
                 });
             }
@@ -3662,6 +3744,17 @@ export class SlidesApp {
     }
 
     private fitPageElement(root: HTMLElement): void {
+        // 封面、章节和重点页没有普通正文容器。仅当长标题或引文超过
+        // 内容区时缩小组合，避免挤掉署名、日期或最后一行。
+        const feature = root.querySelector<HTMLElement>(
+            ':scope > :is(.cover-inner, .section-inner, .statement-inner, .fact-inner, .end-inner)'
+        );
+        if (feature) {
+            feature.style.zoom = '1';
+            const scale = Math.min(1, CONTENT_H / Math.max(1, feature.scrollHeight));
+            if (scale < 1) feature.style.zoom = String(scale);
+            return;
+        }
         const containers = Array.from(
             root.querySelectorAll<HTMLElement>(
                 '.slide-body, .slide-two-col > .col'
@@ -3674,8 +3767,8 @@ export class SlidesApp {
             if (children.length === 0) continue;
             // 按未缩放尺寸量（分页阶段的等比缩放也先撤掉，最后统一重算）
             for (const child of children) child.style.zoom = '1';
-            const gap =
-                Number.parseFloat(getComputedStyle(container).rowGap) || 0;
+            const style = getComputedStyle(container);
+            const gap = Number.parseFloat(style.rowGap) || 0;
             // 双栏的每一列高度会跟着内容一起长（grid 行 auto），
             // 拿它自己的 clientHeight 永远等于内容高、永远判不出溢出；
             // 可用高度要取外层网格（它被 flex 限制在页面剩余空间里）。
@@ -3684,14 +3777,15 @@ export class SlidesApp {
                 parent?.classList.contains('slide-two-col') === true
                     ? parent
                     : container;
-            const availH = heightOwner.clientHeight;
-            const availW = container.clientWidth;
+            // 半幅图的两栏各有内边距，图表不能占用页眉与页脚留白。
+            const availH = heightOwner.clientHeight -
+                parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+            const availW = container.clientWidth -
+                parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
             if (availH <= 0 || availW <= 0) continue;
 
-            // 图片先按 100/75/50/25% 挑一档能放下页面的宽度：图片高度
-            // 跟着宽度走，缩它不会把同页文字一起缩小；整页 zoom 只作为
-            // 文字 / 其它媒体仍然放不下时的兜底。
-            this.fitImageWidths(container, children, gap, availH);
+            // 图片优先适配剩余高度，最后才考虑等比缩小正文。
+            this.fitImageWidths(children, gap, availH);
 
             let totalH = gap * Math.max(0, children.length - 1);
             let maxW = 0;
@@ -3747,117 +3841,28 @@ export class SlidesApp {
         }
     }
 
-    /**
-     * 按整页可用高度给图片挑一档宽度（100 / 75 / 50 / 25%）。
-     *
-     * 图片高度与宽度成正比：先缩图片本身，同页文字仍是正常字号；
-     * 直接缩整页 zoom 会把文字一起拖小，观感差很多。这里只处理
-     * 「块里恰好一张已解码图片」的常见情况；多图块 / 未加载图片
-     * 保持满宽，继续交给 fitPageElement 的整页缩放兜底。
-     */
-    private fitImageWidths(
-        container: HTMLElement,
-        children: HTMLElement[],
-        gap: number,
-        availH: number
-    ): void {
-        // 半幅图（image-split）是满幅裁切版式，不能让图片缩出白边
-        if (container.closest('.layout-image-split')) return;
+    /** 文本先占位，独立图片按各自宽高比均分剩余高度。只改展示尺寸，保留源码。 */
+    private fitImageWidths(children: HTMLElement[], gap: number, availH: number): void {
+        const images: Array<{ wrapper: HTMLElement; ratio: number }> = [];
+        let remaining = availH - gap * (children.length - 1);
+        for (const block of children) {
+            remaining -= block.offsetHeight;
+            if (!block.classList.contains('kind-image')) continue;
+            const image = block.querySelector<HTMLImageElement>('.cm-md-image');
+            if (!image?.naturalHeight || !image.naturalWidth) continue;
+            const wrapper = image.closest<HTMLElement>('.cm-md-image-wrapper');
+            if (!wrapper) continue;
 
-        interface ImageEntry {
-            block: HTMLElement;
-            wrapper: HTMLElement;
-            img: HTMLImageElement;
-            /** 块里除图片外的行盒 / 内边距高度。 */
-            chrome: number;
-            /** 图片所在行的可用宽度：百分比档位的基准。 */
-            lineWidth: number;
+            // 仅返还图片占据的高度，行盒与内边距仍要从预算里扣除。
+            remaining += image.offsetHeight;
+            images.push({ wrapper, ratio: image.naturalWidth / image.naturalHeight });
         }
+        if (!images.length) return;
 
-        const entries: ImageEntry[] = [];
-        for (const child of children) {
-            if (!child.classList.contains('kind-image')) continue;
-            const wrappers = child.querySelectorAll<HTMLElement>(
-                '.cm-md-image-wrapper'
-            );
-            if (wrappers.length !== 1) continue;
-            const img = wrappers[0].querySelector<HTMLImageElement>(
-                '.cm-md-image'
-            );
-            if (
-                !img ||
-                !img.complete ||
-                img.naturalWidth <= 0 ||
-                img.naturalHeight <= 0
-            ) {
-                continue;
-            }
-            // 先量 100% 状态：块高减图片高，就是图片之外固定占用的高度
-            wrappers[0].style.setProperty('--lwm-slide-image-width', '100%');
-            const line = wrappers[0].closest('.cm-line');
-            entries.push({
-                block: child,
-                wrapper: wrappers[0],
-                img,
-                chrome: Math.max(0, child.offsetHeight - img.offsetHeight),
-                lineWidth:
-                    line instanceof HTMLElement
-                        ? line.clientWidth
-                        : container.clientWidth,
-            });
-        }
-        if (entries.length === 0) return;
-
-        // 其它块先占掉高度，剩下的余量均分给本页图片（一页多图不抢）
-        let otherH = gap * Math.max(0, children.length - 1);
-        for (const child of children) {
-            if (!entries.some((entry) => entry.block === child)) {
-                otherH += child.offsetHeight;
-            }
-        }
-        const budget = Math.max(0, (availH - otherH) / entries.length);
-
-        for (const entry of entries) {
-            let chosen: number | null = null;
-            for (const percent of IMAGE_WIDTH_STEPS) {
-                // 和 CSS 的 min(100%, 档位) 保持同一口径：小图在 100%
-                // 档也按原始尺寸显示，不能被算成铺满整行。
-                const width = Math.min(
-                    entry.img.naturalWidth,
-                    (entry.lineWidth * percent) / 100
-                );
-                const height =
-                    (width * entry.img.naturalHeight) / entry.img.naturalWidth;
-                if (entry.chrome + height <= budget) {
-                    chosen = percent;
-                    break;
-                }
-            }
-            if (chosen === null) {
-                // 连 25% 都放不下（极端竖图）：按剩余高度反推一个精确
-                // 宽度百分比。档位是「优先使用」而不是硬下限 —— 否则
-                // 整页 zoom 对图片没效果（实测宽度不跟着缩），页面仍会溢出。
-                const targetH = Math.max(24, budget - entry.chrome);
-                const targetW =
-                    (targetH * entry.img.naturalWidth) /
-                    entry.img.naturalHeight;
-                chosen = Math.max(
-                    1,
-                    Math.min(
-                        IMAGE_WIDTH_STEPS[IMAGE_WIDTH_STEPS.length - 1],
-                        (targetW / Math.max(1, entry.lineWidth)) * 100
-                    )
-                );
-            }
-            if (chosen >= 100) {
-                // 100% 就放得下：撤掉变量，保持原来的满宽渲染
-                entry.wrapper.style.removeProperty('--lwm-slide-image-width');
-            } else {
-                entry.wrapper.style.setProperty(
-                    '--lwm-slide-image-width',
-                    `${chosen.toFixed(2)}%`
-                );
-            }
+        // CSS 同时限制栏宽和原图自然宽度，向下取整避开像素舍入溢出。
+        const height = Math.max(24, Math.floor(remaining / images.length) - 1);
+        for (const { wrapper, ratio } of images) {
+            wrapper.style.setProperty('--lwm-slide-image-width', `${Math.max(1, Math.floor(height * ratio))}px`);
         }
     }
 
@@ -4575,56 +4580,41 @@ export class SlidesApp {
     /** 展开或收起主题菜单（force 明确指定目标状态）。 */
     private toggleThemeMenu(force?: boolean): void {
         const open = force ?? this.themePopover.hidden;
+        if (open) this.closeToolbarMenus();
         this.themePopover.hidden = !open;
         this.themeButton.setAttribute('aria-expanded', String(open));
-        // 两个下拉同处一个 .slides-menu，同时展开会叠在一起
-        if (open) {
-            this.framePopover.hidden = true;
-            this.frameButton.setAttribute('aria-expanded', 'false');
-            this.updateThemeMenu();
-        }
+        if (open) this.updateThemeMenu();
     }
 
     /** 展开或收起边框装饰菜单。 */
     private toggleFrameMenu(force?: boolean): void {
         const open = force ?? this.framePopover.hidden;
+        if (open) this.closeToolbarMenus();
         this.framePopover.hidden = !open;
         this.frameButton.setAttribute('aria-expanded', String(open));
-        if (open) {
-            this.themePopover.hidden = true;
-            this.themeButton.setAttribute('aria-expanded', 'false');
-            this.updateFrameMenu();
-        }
+        if (open) this.updateFrameMenu();
     }
 
     /** 版式菜单：当前逻辑页的选项、降级说明和结构命令。 */
     private toggleLayoutMenu(force?: boolean): void {
         const open = force ?? this.layoutPopover.hidden;
+        if (open) this.closeToolbarMenus();
         this.layoutPopover.hidden = !open;
         this.layoutButton.setAttribute('aria-expanded', String(open));
         if (!open) {
             this.pendingLayout = null;
             this.pendingLayoutSummary = '';
         }
-        if (open) {
-            this.themePopover.hidden = true;
-            this.framePopover.hidden = true;
-            this.typographyPopover.hidden = true;
-            this.updateLayoutMenu();
-        }
+        if (open) this.updateLayoutMenu();
     }
 
     /** 字号档菜单。 */
     private toggleTypographyMenu(force?: boolean): void {
         const open = force ?? this.typographyPopover.hidden;
+        if (open) this.closeToolbarMenus();
         this.typographyPopover.hidden = !open;
         this.typographyButton.setAttribute('aria-expanded', String(open));
-        if (open) {
-            this.themePopover.hidden = true;
-            this.framePopover.hidden = true;
-            this.layoutPopover.hidden = true;
-            this.updateTypographyMenu();
-        }
+        if (open) this.updateTypographyMenu();
     }
 
     private updateLayoutMenu(): void {
@@ -5303,7 +5293,16 @@ export class SlidesApp {
             this.host.classList.remove('slides-blackout');
         }
         this.host.classList.toggle('slides-presenting', on);
-        this.fullscreenButton.textContent = on ? '退出放映' : '放映';
+        this.fullscreenButton.innerHTML = on
+            ? TOOLBAR_ICONS.close
+            : TOOLBAR_ICONS.play;
+        this.fullscreenButton.title = on
+            ? '退出放映（Esc）'
+            : '从当前页开始放映（F5）';
+        this.fullscreenButton.setAttribute(
+            'aria-label',
+            on ? '退出放映' : '放映'
+        );
         requestAnimationFrame(() => this.fitStage());
     }
 
@@ -5588,38 +5587,50 @@ export class SlidesApp {
                 : actual
             : '';
         this.layoutEl.title = page?.fallbackReason ?? '';
-        this.layoutButton.textContent = page
-            ? `版式：${actual} ▾`
-            : '版式 ▾';
+        const layoutLabel = page
+            ? `版式：${actual}${page.fallbackReason ? '（已降级）' : ''}`
+            : '版式';
+        this.layoutButton.title = layoutLabel;
+        this.layoutButton.setAttribute('aria-label', layoutLabel);
         this.layoutButton.setAttribute(
             'aria-expanded',
             String(!this.layoutPopover.hidden)
         );
-        this.themeButton.textContent =
+        const themeLabel =
             this.settings.theme === 'auto'
                 ? `主题：自动（${DECK_LABEL[this.effectiveTheme]}）`
                 : `主题：${THEME_LABEL[this.settings.theme]}`;
+        this.themeButton.title = themeLabel;
+        this.themeButton.setAttribute('aria-label', themeLabel);
         this.themeButton.setAttribute(
             'aria-expanded',
             String(!this.themePopover.hidden)
         );
-        this.frameButton.textContent = `边框：${FRAME_LABEL[this.settings.frame]}`;
+        const frameLabel = `边框：${FRAME_LABEL[this.settings.frame]}`;
+        this.frameButton.title = frameLabel;
+        this.frameButton.setAttribute('aria-label', frameLabel);
         this.frameButton.setAttribute(
             'aria-expanded',
             String(!this.framePopover.hidden)
         );
-        this.typographyButton.textContent =
+        const typeLabel =
             this.settings.typography === 'projection'
                 ? '字号：投影'
                 : '字号：跟随编辑器';
+        this.typographyButton.title = typeLabel;
+        this.typographyButton.setAttribute('aria-label', typeLabel);
         this.typographyButton.setAttribute(
             'aria-expanded',
             String(!this.typographyPopover.hidden)
         );
         const issues = this.collectIssues();
-        this.checkButton.textContent = issues.length
-            ? `检查 ${issues.length}`
-            : '检查';
+        this.checkButton.dataset.count = issues.length
+            ? String(issues.length)
+            : '';
+        this.checkButton.setAttribute(
+            'aria-label',
+            issues.length ? `检查：${issues.length} 页需要注意` : '检查'
+        );
         this.checkButton.title = issues.length
             ? `${issues.length} 页需要注意，点击定位`
             : '未发现溢出或版式降级';

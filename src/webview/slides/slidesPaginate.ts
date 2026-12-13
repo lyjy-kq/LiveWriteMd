@@ -29,6 +29,7 @@ import {
     dedentText,
     flattenItems,
     isEndSlide,
+    isSlideCaption,
     layoutOf,
     titleFontSize,
 } from './slidesModel.js';
@@ -504,7 +505,11 @@ function tryColumns(
         | { k: number; m: number; minH: number }
         | null = null;
 
+    // 自动分栏的列尾和页尾都避开图表与紧随其后的编号说明。
+    const separatesCaption = (at: number) =>
+        at < items.length && items[at - 1].media && isSlideCaption(items[at]);
     for (let k = 1; k < items.length; k += 1) {
+        if (separatesCaption(k)) continue;
         if (!isSiblingBoundary(items, k)) continue;
         // 左右两列的第一个节点必须同级（同一父节点下同一层级），
         // 且类型类别一致：不能一边是文字、一边是表格 / 图片。
@@ -516,6 +521,7 @@ function tryColumns(
         if (leftH > bodyHeight * 0.98) continue;
 
         for (let m = k + 1; m <= items.length; m += 1) {
+            if (separatesCaption(m)) continue;
             // 右列不能在子树中间结束；结束点也得是同级边界
             if (m < items.length && !isSiblingBoundary(items, m)) continue;
             const rightH = sumColumnHeight(
@@ -683,8 +689,24 @@ function coLocateMedia(
         if (page.columns || page.items.length === 0) continue;
         const media = page.items.find((item) => MEDIA_KINDS.has(item.kind));
         if (!media) continue;
-        // 这一页已经有普通文字就说明已经同页了，不再向外拉
-        if (page.items.some((item) => !MEDIA_KINDS.has(item.kind))) continue;
+        // 已有引言的图表页也要检查下一页的图注，避免图表与说明分离。
+        const hasText = page.items.some((item) => !MEDIA_KINDS.has(item.kind));
+        if (hasText) {
+            const following = pages[i + 1];
+            const caption = following?.items[0];
+            const graphic = page.items[page.items.length - 1];
+            if (!following?.columns && caption && isSlideCaption(caption) &&
+                graphic.kind === 'image' && graphic.depth === 0 && caption.depth === 0) {
+                const other = sumColumnHeight(page.items.slice(0, -1), heights);
+                const free = bodyHeight - other - 2 * BLOCK_GAP - (heights.get(caption.id) ?? 90);
+                if (free >= bodyHeight * 0.36) {
+                    page.items.push(caption);
+                    following.items.shift();
+                    if (!following.items.length) pages.splice(i + 1, 1);
+                }
+            }
+            continue;
+        }
 
         // 代码页不为「多带一段说明文字」而缩小：代码的字号必须保持正常。
         // 代码片段按整页高度切好后基本已经铺满，只有真的还有空位才并；
@@ -722,6 +744,8 @@ function coLocateMedia(
             prev &&
             !prev.columns &&
             prevLast &&
+            // 已有图注时，避免再从上一页抽走段落，留下孤零零的一小段。
+            !(prev.items.length === 2 && page.items.some(isSlideCaption)) &&
             eligible(media, prevLast)
         ) {
             const textH = heights.get(prevLast.id) ?? 90;
@@ -777,7 +801,38 @@ function packItemFlow(
         rest = slice.rest;
     }
 
-    return coLocateMedia(pages, expanded.heights, bodyHeight);
+    coLocateMedia(pages, expanded.heights, bodyHeight);
+    balanceShortTail(pages, expanded.heights, bodyHeight);
+    return pages;
+}
+
+/** 末页只有一小段时，从同一硬分页段的前页带下一段完整正文。 */
+function balanceShortTail(
+    pages: PackedPage[],
+    heights: Map<string, number>,
+    bodyHeight: number
+): void {
+    const last = pages[pages.length - 1];
+    const previous = pages[pages.length - 2];
+    if (!previous || previous.columns || last.columns || last.items.length !== 1 ||
+        previous.items.length < 3 || previous.overflow || last.overflow) return;
+
+    const tail = last.items[0];
+    const candidate = previous.items[previous.items.length - 1];
+    const before = previous.items[previous.items.length - 2];
+    // 保留标题、图注、列表子树和拆分片段与原有内容的关系。
+    if (before.media || before.kind === 'heading' ||
+        [candidate, tail].some(item => item.kind !== 'para' || item.depth !== 0 ||
+            item.synthetic || !heights.has(item.id))) return;
+
+    const tailHeight = heights.get(tail.id)!;
+    const moved = heights.get(candidate.id)! + BLOCK_GAP;
+    if (tailHeight >= bodyHeight * 0.32 || tailHeight + moved > bodyHeight) return;
+    // 只有两页高度差确实变小时才调整，避免把空白转移到上一页。
+    if (sumColumnHeight(previous.items, heights) > tailHeight + moved) {
+        previous.items.pop();
+        last.items.unshift(candidate);
+    }
 }
 
 // =====================================================================
@@ -1064,14 +1119,9 @@ export function paginateDeck(
         let firstPageOfSlide = true;
         for (let si = 0; si < slide.segments.length; si += 1) {
             const items = slide.itemSegments[si] ?? [];
-            // 首页标题区 = 标题块 + 强调短线 + header 下间距；
-            // 续页只有淡色小标题，占一行左右。
-            const headerHeight =
-                firstPageOfSlide && titleBlock
-                    ? titleHeight + 34
-                    : titleBlock
-                      ? 52
-                      : 0;
+            // 首页和续页都渲染同一套标题块、强调线与 header 下间距，
+            // 续页额外有一个「续」标记，但不改变标题高度。
+            const headerHeight = titleBlock ? titleHeight + 34 : 0;
             const bodyHeight = Math.max(160, CONTENT_H - headerHeight);
 
             // 作者用 <!-- layout: content --> 强制单列；

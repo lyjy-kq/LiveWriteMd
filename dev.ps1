@@ -51,19 +51,19 @@
     跳过构建，直接用现有的 dist/（想省时间、或 dist 刚构建过时用）。
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File .\scripts\dev.ps1
+    powershell -ExecutionPolicy Bypass -File .\dev.ps1
     默认：构建、打包并覆盖安装到本机 VS Code（等于 -Mode install）。
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File .\scripts\dev.ps1 -Mode install -File .\README.md
+    powershell -ExecutionPolicy Bypass -File .\dev.ps1 -Mode install -File .\README.md
     打包、覆盖安装到本机 VS Code，并打开 README.md 验收。
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File .\scripts\dev.ps1 -Mode debug
+    powershell -ExecutionPolicy Bypass -File .\dev.ps1 -Mode debug
     起扩展开发宿主（带 9229 调试端口），可以挂调试器打断点。
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File .\scripts\dev.ps1 -Mode build
+    powershell -ExecutionPolicy Bypass -File .\dev.ps1 -Mode build
     只构建。VS Code 的 F5（.vscode/launch.json）就是拿这个当 preLaunchTask 的。
 
 .NOTES
@@ -116,8 +116,8 @@ try {
 # 基础工具
 # =============================================================================
 
-# 仓库根目录 = scripts 目录的上一级
-$repoRoot = Split-Path -Parent $PSScriptRoot
+# 脚本就在仓库根目录；从 VS Code 任务或任意工作目录调用都能稳定定位。
+$repoRoot = $PSScriptRoot
 
 # debug 模式没显式给 -File 时默认打开的目录（日常调试验收用的笔记库）。
 # F5 的 tasks.json 也传同一个路径；要换验收对象，改这里 + tasks.json 两处，
@@ -371,7 +371,7 @@ function Update-PackagePatchVersion {
 # =============================================================================
 
 if (-not (Test-Path (Join-Path $repoRoot 'package.json'))) {
-    throw "没找到 package.json，请把脚本放在仓库的 scripts/ 目录下：$repoRoot"
+    throw "没找到 package.json，请把脚本放在仓库根目录：$repoRoot"
 }
 if (-not (Test-Path (Join-Path $repoRoot 'node_modules'))) {
     throw "还没装依赖。先在仓库根目录执行：npm install（或 pnpm install）"
@@ -478,7 +478,7 @@ switch ($Mode) {
         Write-Host ""
         Write-Host "安装到本机 VS Code：" -ForegroundColor Yellow
         Write-Host "  code --install-extension `"$($info.FullName)`" --force"
-        Write-Host "或者直接跑：.\scripts\dev.ps1（默认 = 构建 + 打包 + 安装）"
+        Write-Host "或者直接跑：.\dev.ps1（默认 = 构建 + 打包 + 安装）"
     }
 
 

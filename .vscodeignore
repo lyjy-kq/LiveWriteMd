@@ -13,6 +13,8 @@ esbuild.config.mjs
 test/**
 scripts/**
 .vscode/**
+dev.ps1
+webdev.ps1
 
 # 开发文档与导出产物
 docs/**
