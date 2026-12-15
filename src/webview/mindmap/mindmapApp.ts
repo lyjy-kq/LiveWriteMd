@@ -16,6 +16,7 @@ import { EditorSelection } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import type { EditorMode, ThemeType } from '../../shared/types.js';
 import type { SettingValue } from '../../shared/settings/index.js';
+import { handleContextMenuKey } from '../editing/contextMenu.js';
 import {
     toggleBold,
     toggleInlineCode,
@@ -313,6 +314,11 @@ export class MindMapApp {
     public tableMenuContext: { uid: string; display: NodeDisplay } | null = null;
     /** 右键菜单的全局关闭监听（destroy 时要摘掉，避免实例泄漏）。 */
     public readonly onContainerContextMenu = (event: MouseEvent): void => {
+        // 工具条 / 迷你地图 / 搜索框有自己的按钮语义，不弹画布菜单。
+        const target = event.target instanceof Element ? event.target : null;
+        if (target?.closest('.lwm-toolbar, .lwm-sel-toolbar, .lwm-searchbar-host, .lwm-minimap')) {
+            return;
+        }
         event.preventDefault();
         event.stopPropagation();
         // 先关旧菜单（会把上一轮临时提升的全量显示实例降档），再解析新落点：
@@ -320,11 +326,25 @@ export class MindMapApp {
         this.closeContextMenu();
         // 在右键落点上解析表格格子（顺便把整格选起来），再拼菜单
         const table = this.resolveTableMenuContext(event);
-        this.openContextMenu(event, table);
+        // 右键节点先选中它：菜单的节点组 / 工具条 / 大纲联动都以它为目标
+        const hit = this.findNodeAtClient(event.clientX, event.clientY);
+        const nodeUid = hit?.uid ?? table?.uid ?? null;
+        if (nodeUid && nodeUid !== this.selectedUid) this.selectNode(nodeUid);
+        this.openContextMenu(event, table, nodeUid);
     };
     public readonly onDocumentClick = (): void => this.closeContextMenu();
     public readonly onDocumentKeyDown = (event: KeyboardEvent): void => {
-        if (event.key === 'Escape') this.closeContextMenu();
+        // 菜单打开时方向键 / Enter 交给共享组件；Esc 关掉（含二级菜单）
+        if (this.contextMenuEl && handleContextMenuKey(this.contextMenuEl, event)) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+        }
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            this.closeContextMenu();
+        }
     };
     /**
      * 窗口失焦：收起右键菜单 + 提交编辑会话。
@@ -361,7 +381,7 @@ export class MindMapApp {
             if (
                 target instanceof Element &&
                 target.closest(
-                    '.lwm-toolbar, .lwm-sel-toolbar, .lwm-context-menu, .lwm-searchbar-host'
+                    '.lwm-toolbar, .lwm-sel-toolbar, .lwm-context-menu, .lwm-popmenu, .lwm-searchbar-host'
                 )
             ) {
                 return;
@@ -433,7 +453,7 @@ export class MindMapApp {
         }
         if (
             target?.closest(
-                '.lwm-qcards, .lwm-toolbar, .lwm-sel-toolbar, .lwm-context-menu, .lwm-searchbar-host, .lwm-minimap'
+                '.lwm-qcards, .lwm-toolbar, .lwm-sel-toolbar, .lwm-context-menu, .lwm-popmenu, .lwm-searchbar-host, .lwm-minimap'
             )
         ) {
             return;
@@ -762,7 +782,7 @@ export class MindMapApp {
     public computeDropRemap(dragUid: string | string[], parentUid: string, oldTree: MindMapTreeNode, newTree: MindMapTreeNode) : Map<string, string> { return appDragDrop.computeDropRemap(this, dragUid, parentUid, oldTree, newTree); }
     // appMenus
     public createContextMenu() : void { return appMenus.createContextMenu(this); }
-    public openContextMenu(event: MouseEvent, table: { uid: string; display: NodeDisplay } | null = null) : void { return appMenus.openContextMenu(this, event, table); }
+    public openContextMenu(event: MouseEvent, table: { uid: string; display: NodeDisplay } | null = null, nodeUid: string | null = null) : void { return appMenus.openContextMenu(this, event, table, nodeUid); }
     public closeContextMenu(keepTableContext = false) : void { return appMenus.closeContextMenu(this, keepTableContext); }
     public resolveTableMenuContext(event: MouseEvent) : { uid: string; display: NodeDisplay } | null { return appMenus.resolveTableMenuContext(this, event); }
     public tablePosAtEvent(view: EditorView, event: MouseEvent) : number | null { return appMenus.tablePosAtEvent(this, view, event); }
@@ -996,7 +1016,7 @@ export class MindMapApp {
         document.removeEventListener('visibilitychange', this.onVisibilityChange);
         this.container.removeEventListener('contextmenu', this.onContainerContextMenu);
         document.removeEventListener('click', this.onDocumentClick);
-        document.removeEventListener('keydown', this.onDocumentKeyDown);
+        document.removeEventListener('keydown', this.onDocumentKeyDown, true);
         window.removeEventListener('blur', this.onWindowBlur);
         this.searchBar.close();
         if (this.toolbarTimer) clearInterval(this.toolbarTimer);

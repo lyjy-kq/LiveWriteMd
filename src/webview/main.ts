@@ -314,6 +314,9 @@ function initialize(): void {
     // Markdown 正文右键菜单只绑定到编辑器正文容器，不覆盖大纲和其它 UI。
     // 菜单顶部是「切换模式」一级菜单（悬停展开五种模式），其余是正文编辑动作。
     ctx.editorContextMenu = new EditorContextMenu({
+        // 编辑器视图给菜单取线号 / 选区 / 撤销深度；没就绪时菜单自动降级
+        getView: () => ctx.editor?.getView() ?? null,
+        isEditable: () => ctx.editor?.isEditable() ?? false,
         onInsertImage: () => ctx.messageSender.sendEditorAction('insertImage'),
         canFormatLayout: () => ctx.editor?.isEditable() ?? false,
         onFormatLayout: () => {
@@ -352,6 +355,13 @@ function initialize(): void {
         onExportAsHtml: () => ctx.messageSender.sendEditorAction('exportAsHtml'),
         onExportAsPdf: () => ctx.messageSender.sendEditorAction('exportAsPdf'),
         onDownloadRemoteImages: () => ctx.messageSender.sendEditorAction('downloadRemoteImages'),
+        // 保存：先落盘编辑器当前全文（未提交的表格编辑不在这里，正文内容已同步）
+        onSave: () => {
+            const text = ctx.editor?.getContent();
+            if (text !== undefined) {
+                ctx.vscode.postMessage({ type: MESSAGE_TYPES.SAVE_DOCUMENT, content: text });
+            }
+        },
         // 切换模式复用编辑器标题栏那套入口：扩展侧 provider.setEditorMode
         // 统一维护 editorModeMap / rememberLastMode / setContext，再回发 editorMode
         onSwitchMode: (mode) => ctx.messageSender.sendEditorAction('setMode', mode),

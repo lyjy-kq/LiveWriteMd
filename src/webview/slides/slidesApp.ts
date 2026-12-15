@@ -20,6 +20,8 @@
  */
 
 import type { LanguageDescription } from '@codemirror/language';
+import { redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
+import { toggleBold, toggleInlineCode, toggleItalic } from '../codemirror/extensions/keymap.js';
 import {
     createNodeDisplay,
     type NodeDisplay,
@@ -30,14 +32,15 @@ import {
 } from '../mindmap/edit/staging.js';
 import { setMeasureRootOverride } from '../codemirror/extensions/livePreview/measure/textMeasure.js';
 import { measureWhitespacePx } from '../codemirror/extensions/livePreview/measure/listIndent.js';
-import { tableRemeasureEffect } from '../codemirror/extensions/livePreview/state.js';
+import { copyToClipboard, tableRemeasureEffect } from '../codemirror/extensions/livePreview/state.js';
 import {
     runTableCommand,
     type TableCommand,
 } from '../codemirror/extensions/livePreview/table/tableCommands.js';
 import { tableCellAtEvent } from '../codemirror/extensions/livePreview/table/tablePointer.js';
 import { TABLE_MENU_ITEMS } from '../editing/editorContextMenu.js';
-import { createModeSwitchSubmenu } from '../editing/modeSwitchMenu.js';
+import { MODE_SWITCH_ITEMS } from '../editing/modeSwitchMenu.js';
+import { createContextMenu, handleContextMenuKey, type ContextMenuItem } from '../editing/contextMenu.js';
 import { settingsState } from '../settings/settingsState.js';
 import { sendLog } from '../host/logForward.js';
 import { beginSpan, endSpan } from '../perf/perfProbe.js';
@@ -82,6 +85,7 @@ import {
 } from './slidesNavigation.js';
 import {
     breakBeforePage,
+    deleteSlidePage,
     formatSourceRange,
     setSlideLayout,
     setSlideNote,
@@ -276,6 +280,26 @@ const TOOLBAR_ICONS = {
         '<svg class="slides-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>',
 } as const;
 
+const MENU_DIVIDER: ContextMenuItem = { label: '' };
+const menuIcon = (path: string) =>
+    `<svg class="slides-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
+const MENU_ICONS = {
+    first: menuIcon('M5 5v14m13-13-7 6 7 6'),
+    last: menuIcon('M19 5v14M6 6l7 6-7 6'),
+    jump: menuIcon('M9 4 6 20M18 4l-3 16M4 9h17M3 15h17'),
+    undo: menuIcon('M9 5 4 10l5 5M4 10h11a5 5 0 0 1 0 10h-3'),
+    redo: menuIcon('m15 5 5 5-5 5m5-5H9a5 5 0 0 0 0 10h3'),
+    copy: menuIcon('M9 9h11v12H9zM15 6V3H4v12h2'),
+    edit: menuIcon('M4 16 16 4l4 4L8 20H4zM13 7l4 4'),
+    table: menuIcon('M3 5h18v14H3zM3 10h18M3 15h18M10 10v9'),
+    source: menuIcon('m8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16'),
+    split: menuIcon('M4 8V4h16v4M4 16v4h16v-4M3 12h3m4 0h4m4 0h3'),
+    mode: menuIcon('m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5'),
+    screen: menuIcon('M3 5h18v13H3zM8 21h8'),
+    save: menuIcon('M4 3h12l4 4v14H4zM8 3v6h8V3M8 21v-7h8v7'),
+    trash: menuIcon('M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7'),
+};
+
 const PAGE_W = 1280;
 const PAGE_H = 720;
 
@@ -391,6 +415,7 @@ const INTERACTION_EVENTS = [
 ] as const;
 
 interface RenderedEntry {
+    block: SlideBlock;
     wrap: HTMLElement;
     display: NodeDisplay;
 }
@@ -551,7 +576,7 @@ export class SlidesApp {
     private measureOverrideOwner: NodeDisplay | null = null;
 
     /**
-     * 舞台右键菜单浮层（挂在 body 上，打开时才创建；顶部是「切换模式」）。
+     * 舞台右键菜单挂在放映容器内，原生全屏时依然可见。
      *
      * 幻灯片里的表格和正文一样需要「增删行列」：块编辑器显示态是只读的，
      * 命令走 display.withEditable 临时放开，改完由 onDisplayChange 回写
@@ -842,14 +867,17 @@ export class SlidesApp {
         this.onStageMenuDismissBound = (event) => {
             if (!this.stageMenuEl) return;
             const target = event.target as Element | null;
-            if (target?.closest?.('.slides-context-menu')) return;
+            if (target?.closest?.('.lwm-popmenu')) return;
             this.closeStageMenu();
         };
         this.onStageMenuKeyDownBound = (event) => {
-            if (!this.stageMenuEl || event.key !== 'Escape') return;
-            event.preventDefault();
-            event.stopPropagation();
-            this.closeStageMenu();
+            if (!this.stageMenuEl) return;
+            const handled = handleContextMenuKey(this.stageMenuEl, event);
+            if (!handled) this.closeStageMenu();
+            if (handled || event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+            }
         };
         // 只用来看「用户是不是正忙着」：后台补测只在交互停下来之后做
         this.onInteractionBound = () => {
@@ -876,8 +904,8 @@ export class SlidesApp {
         this.stageWrap.addEventListener('wheel', this.onWheelBound, {
             passive: false,
         });
-        // 舞台右键：应用内菜单（顶部「切换模式」；表格格子上多一组增删行列）
-        this.stageWrap.addEventListener(
+        // 黑屏时舞台不可见，仍可在放映容器上右键恢复。
+        this.host.addEventListener(
             'contextmenu',
             this.onStageContextMenuBound
         );
@@ -1052,7 +1080,7 @@ export class SlidesApp {
             this.toggleTypographyMenu(false);
             this.closeOverview();
             this.closeRehearsal();
-            // 舞台右键菜单是 body 上的浮层：离开模式时要一起收掉
+            this.host.querySelector<HTMLDialogElement>('.slides-delete-dialog')?.close();
             this.closeStageMenu();
             // 手势锁是「本次会话」的状态，离开模式必须清掉，
             // 否则下次进来第一次滚轮会被当成续接手势而吞掉
@@ -1396,11 +1424,12 @@ export class SlidesApp {
             this.onStageMenuKeyDownBound,
             true
         );
-        this.stageWrap.removeEventListener(
+        this.host.removeEventListener(
             'contextmenu',
             this.onStageContextMenuBound
         );
         this.closeStageMenu();
+        this.host.querySelector<HTMLDialogElement>('.slides-delete-dialog')?.close();
         this.closeOverview();
         this.closeRehearsal();
         for (const type of INTERACTION_EVENTS) {
@@ -1531,7 +1560,7 @@ export class SlidesApp {
                 wrap.dataset.fit = String(spec.fit);
             }
             this.attachEdit(wrap, display, spec.block);
-            record.entries.push({ wrap, display });
+            record.entries.push({ wrap, display, block: spec.block });
             spec.parent.appendChild(wrap);
             this.bindImageReflow(record.el);
         }
@@ -2535,164 +2564,346 @@ export class SlidesApp {
     }
 
     // =================================================================
-    // 舞台右键菜单（切换模式 + 表格增删行列）
+    // 舞台右键菜单
     // =================================================================
 
-    /**
-     * 舞台上的右键菜单。
-     *
-     * 顶部固定一项「切换模式」（悬停展开完整模式列表，与编辑器标题栏
-     * 同一条切换链路）；落在表格格子上时再多出一组「增删行列」——
-     * 幻灯片块编辑器显示态是只读的，但表格和正文一样需要改结构，
-     * 命中规则与导图 / 正文共用 tableCellAtEvent。
-     *
-     * @param event - contextmenu 事件
-     */
     private onStageContextMenu(event: MouseEvent): void {
-        if (!this.active || this.rebuilding || this.presenting) return;
-        const target = event.target instanceof Element ? event.target : null;
-        if (!target) return;
-
-        // 落点是不是可编辑表格的格子（是的话顺便把整格框成选区）
-        const display = this.resolveTableMenuDisplay(target, event);
-        // 舞台上的右键统一用应用内菜单：要挂「切换模式」，就不能再放行原生菜单
-        if (!display && !this.options.onSwitchMode) return;
-
+        if (!this.active || this.rebuilding || !(event.target instanceof Element)) return;
+        if (this.stageMenuEl?.contains(event.target)) {
+            event.preventDefault();
+            return;
+        }
+        if (!this.blackout && !this.stageWrap.contains(event.target)) return;
+        if (event.target.closest('input, textarea, select')) return;
+        const page = this.pages[this.pageIndex];
+        if (!page) return;
         event.preventDefault();
         event.stopPropagation();
-        this.openStageMenu(event.clientX, event.clientY, display);
-    }
-
-    /**
-     * 右键落点若在可编辑表格的格子上，返回该块的显示实例并框选整格。
-     *
-     * 超高表格按行拆出的合成片段 / 与快速卡片相交的块是只读的：
-     * 命令按整段源码回写会把原文结构打散（与 attachEdit 同一条限制）。
-     *
-     * @param target - 右键事件目标
-     * @param event - contextmenu 事件（用来定位格子）
-     * @returns 命令作用在哪个块显示实例上；不是表格格子时返回 null
-     */
-    private resolveTableMenuDisplay(
-        target: Element,
-        event: MouseEvent
-    ): NodeDisplay | null {
-        const wrap = target.closest<HTMLElement>('.slide-block');
-        if (!wrap || !wrap.classList.contains('kind-table')) return null;
-        if (!this.stageWrap.contains(wrap)) return null;
-        if (wrap.classList.contains('slide-block-static')) return null;
-        const display = this.displayForWrap(wrap);
-        if (!display || display.destroyed) return null;
-        const cell = tableCellAtEvent(display.view, event);
-        if (!cell) return null;
-
-        // 整格选区：右键落在已有选区里就保留（与正文 / 导图同一个约定），
-        // 否则把点中的这一格变成选区，命令就作用在它身上。
-        const selection = display.view.state.selection.main;
-        const insideSelection =
-            !selection.empty &&
-            selection.from <= cell.to &&
-            cell.from <= selection.to;
-        if (!insideSelection) {
-            display.view.dispatch({
-                selection: { anchor: cell.from, head: cell.to },
-            });
-        }
-        return display;
-    }
-
-    /**
-     * 从块容器找到它的显示实例。
-     *
-     * 页面缓存里的每个块都记着 wrap + display；按 wrap 全等匹配即可
-     * （右键只会落在当前页的直接块上）。
-     *
-     * @param wrap - `.slide-block` 容器
-     * @returns 块编辑器的显示实例；找不到时返回 null
-     */
-    private displayForWrap(wrap: HTMLElement): NodeDisplay | null {
-        for (const record of this.pageEls.values()) {
-            for (const entry of record.entries) {
-                if (entry.wrap === wrap) return entry.display;
-            }
-        }
-        return null;
-    }
-
-    /**
-     * 打开舞台右键菜单。
-     *
-     * 每次打开临时建 DOM（菜单项少，不值得常驻）；贴右下角放不下时
-     * 向左 / 向上翻，和导图 / 正文的菜单行为一致。
-     *
-     * @param clientX - 右键位置
-     * @param clientY - 右键位置
-     * @param display - 表格命令作用在哪个块显示实例上；非表格右键为 null
-     */
-    private openStageMenu(
-        clientX: number,
-        clientY: number,
-        display: NodeDisplay | null
-    ): void {
         this.closeStageMenu();
-        const menu = document.createElement('div');
-        menu.className = 'slides-context-menu';
-        menu.setAttribute('role', 'menu');
+        this.closeToolbarMenus();
 
-        // 顶部：切换模式（一级菜单，悬停展开）。幻灯片菜单只会在幻灯片模式出现，
-        // 当前项固定打勾在「幻灯片」
-        if (this.options.onSwitchMode) {
-            const modeMenu = createModeSwitchSubmenu({
-                getCurrentMode: () => 'slides',
-                onSelect: (mode) => {
-                    this.closeStageMenu();
-                    if (mode === 'slides') return;
-                    this.options.onSwitchMode?.(mode);
-                },
+        const wrap = event.target.closest('.slide-block');
+        const entry = this.currentRecord()?.entries.find(item => item.wrap === wrap);
+        const last = this.pages.length - 1;
+        const quick: ContextMenuItem[] = [
+            { label: '上一页', icon: TOOLBAR_ICONS.prev, shortcut: 'PgUp',
+                disabled: this.pageIndex === 0, run: () => this.go(-1) },
+            { label: '下一页', icon: TOOLBAR_ICONS.next, shortcut: 'PgDn',
+                disabled: this.pageIndex === last, run: () => this.go(1) },
+        ];
+        const firstPage = { label: '跳到首页', icon: MENU_ICONS.first, shortcut: 'Home',
+            disabled: this.pageIndex === 0, run: () => this.goTo(0) };
+        const lastPage = { label: '跳到末页', icon: MENU_ICONS.last, shortcut: 'End',
+            disabled: this.pageIndex === last, run: () => this.goTo(last) };
+        const items: ContextMenuItem[] = [];
+        if (this.presenting) {
+            // 只读放映窗口和浏览器全屏共用这组命令。黑屏期间不允许误翻页。
+            if (this.blackout) quick.length = 0;
+            else items.push(firstPage, lastPage, MENU_DIVIDER);
+            items.push(
+                { label: this.blackout ? '恢复画面' : '黑屏', icon: MENU_ICONS.screen,
+                    shortcut: 'B', run: () => this.toggleBlackout() },
+                { label: '结束放映', icon: TOOLBAR_ICONS.close, shortcut: 'Esc',
+                    run: () => this.exitPresenting() }
+            );
+        } else {
+            const editor = this.activeDisplay?.view;
+            quick.push({ label: '幻灯片总览', icon: TOOLBAR_ICONS.overview,
+                shortcut: 'O', run: () => this.toggleOverview() });
+            // 编辑中沿用当前块的历史，浏览时回到整篇 Markdown 的撤销栈。
+            if (editor || this.options.onUndo) quick.push({
+                label: '撤销', icon: MENU_ICONS.undo, shortcut: 'Ctrl+Z',
+                disabled: editor && !undoDepth(editor.state),
+                run: () => editor ? undo(editor) : this.options.onUndo?.(),
             });
-            menu.appendChild(modeMenu.root);
-            if (display) {
-                const sep = document.createElement('div');
-                sep.className = 'slides-context-sep';
-                menu.appendChild(sep);
+            if (editor || this.options.onRedo) quick.push({
+                label: '重做', icon: MENU_ICONS.redo, shortcut: 'Ctrl+Y',
+                disabled: editor && !redoDepth(editor.state),
+                run: () => editor ? redo(editor) : this.options.onRedo?.(),
+            });
+            if (entry && !entry.display.destroyed) {
+                items.push(...this.blockMenuItems(entry, event, page), MENU_DIVIDER);
             }
+            items.push(
+                { label: '从当前页放映', icon: TOOLBAR_ICONS.play, shortcut: 'F5',
+                    run: () => this.toggleFullscreen(false) },
+                { label: '放映与导航', icon: TOOLBAR_ICONS.start, children: [
+                    { label: '从头放映', icon: TOOLBAR_ICONS.start, run: () => this.toggleFullscreen(true) },
+                    { label: '排练与讲稿', icon: TOOLBAR_ICONS.rehearsal, shortcut: 'R', run: () => this.toggleRehearsal() },
+                    MENU_DIVIDER, firstPage, lastPage,
+                    { label: '跳到指定页', icon: MENU_ICONS.jump, run: () => {
+                        this.pageInfoEl.focus();
+                        this.pageInfoEl.select();
+                    } },
+                ] },
+                MENU_DIVIDER,
+                ...this.designMenuItems(page),
+                { label: '页面工具', icon: TOOLBAR_ICONS.check, children: this.pageMenuItems(page) }
+            );
+            if (this.options.onExportPdf) items.push({
+                label: '导出 PDF', icon: TOOLBAR_ICONS.export, run: () => this.exportPdf(),
+            });
+            if (this.options.onSwitchMode) items.push(MENU_DIVIDER, {
+                label: '切换模式', icon: MENU_ICONS.mode,
+                children: MODE_SWITCH_ITEMS.map(({ mode, label }) => ({
+                    label, checked: mode === 'slides',
+                    run: () => { if (mode !== 'slides') this.options.onSwitchMode?.(mode); },
+                })),
+            });
+            if (page.logicalIndex >= 0) items.push(MENU_DIVIDER, {
+                label: '删除本页', icon: MENU_ICONS.trash, danger: true,
+                run: () => this.confirmPageDeletion(page),
+            });
         }
 
-        if (display) {
-            for (const item of TABLE_MENU_ITEMS) {
-                const button = document.createElement('button');
-                button.type = 'button';
-                button.setAttribute('role', 'menuitem');
-                button.textContent = item.label;
-                button.addEventListener('click', (clickEvent) => {
-                    clickEvent.stopPropagation();
-                    // 先收菜单再改文档：命令会让块重建，旧菜单留在 DOM 上会挡视线
-                    this.closeStageMenu();
-                    this.runTableMenuCommand(display, item.action);
-                });
-                menu.appendChild(button);
-            }
-        }
-
-        // 菜单是 body 上的浮层：按下时不冒泡，别让幻灯片 / 卡片的
-        // 全局 pointerdown 把它当成「点了别处」立刻收掉。
-        menu.addEventListener('pointerdown', (downEvent) => {
-            downEvent.stopPropagation();
+        this.stageMenuEl = createContextMenu({
+            host: this.host, x: event.clientX, y: event.clientY,
+            pageLabel: `${this.pageIndex + 1} / ${this.pages.length}`,
+            quick, items, close: () => this.closeStageMenu(),
         });
-        document.body.appendChild(menu);
-        this.stageMenuEl = menu;
+    }
 
-        const rect = menu.getBoundingClientRect();
-        let x = clientX;
-        let y = clientY;
-        if (x + rect.width > window.innerWidth - 4) {
-            x = window.innerWidth - rect.width - 4;
+    /** 只对实际命中的块执行操作。合成片段允许复制和定位，不允许改写源码。 */
+    private blockMenuItems(entry: RenderedEntry, event: MouseEvent, page: SlidePage): ContextMenuItem[] {
+        const { display, block, wrap } = entry;
+        const view = display.view;
+        const editable = !wrap.classList.contains('slide-block-static');
+        const items: ContextMenuItem[] = [];
+        const cell = editable && block.kind === 'table' && tableCellAtEvent(view, event);
+        if (cell) {
+            const selection = view.state.selection.main;
+            if (selection.empty || selection.from > cell.to || selection.to < cell.from) {
+                view.dispatch({ selection: { anchor: cell.from, head: cell.to } });
+            }
+            items.push({
+                label: '表格行列', icon: MENU_ICONS.table,
+                children: TABLE_MENU_ITEMS.map(({ label, action }) => ({
+                    label, danger: action.startsWith('delete'),
+                    run: () => this.runTableMenuCommand(display, action),
+                })),
+            });
         }
-        if (y + rect.height > window.innerHeight - 4) {
-            y = window.innerHeight - rect.height - 4;
+        if (editable && !display.editing) items.push({
+            label: '编辑此块', icon: MENU_ICONS.edit, run: () => {
+                if (!display.destroyed && wrap.isConnected) this.beginBlockEdit(display, block, event);
+            },
+        });
+        const selection = view.state.selection.main;
+        if (!selection.empty) items.push({
+            label: '复制选中内容', icon: MENU_ICONS.copy, shortcut: 'Ctrl+C',
+            run: () => this.copyMarkdown(view.state.sliceDoc(selection.from, selection.to)),
+        });
+        if (display.editing) {
+            const edit: ContextMenuItem[] = [
+                { label: '剪切', shortcut: 'Ctrl+X', disabled: selection.empty,
+                    run: () => this.editClipboard(display, 'cut') },
+                { label: '粘贴', shortcut: 'Ctrl+V', run: () => this.editClipboard(display, 'paste') },
+                { label: '全选此块', shortcut: 'Ctrl+A', run: () => view.dispatch({
+                    selection: { anchor: 0, head: view.state.doc.length },
+                }) },
+            ];
+            if (['para', 'heading', 'quote', 'list'].includes(block.kind)) edit.push(
+                MENU_DIVIDER,
+                { label: '加粗', shortcut: 'Ctrl+B', run: () => toggleBold(view) },
+                { label: '斜体', shortcut: 'Ctrl+I', run: () => toggleItalic(view) },
+                { label: '行内代码', run: () => toggleInlineCode(view) }
+            );
+            items.push({ label: '文本编辑', icon: MENU_ICONS.edit, children: edit });
         }
-        menu.style.left = `${Math.max(4, x)}px`;
-        menu.style.top = `${Math.max(4, y)}px`;
+        items.push({ label: '复制此块 Markdown', icon: MENU_ICONS.copy,
+            run: () => this.copyMarkdown(view.state.doc.toString()) });
+        // 只有原始块边界能插分页线，避免切开列表子树、代码围栏或拆页表格。
+        const slide = this.deck?.logical[page.logicalIndex];
+        const segment = slide?.segments[page.segmentIndex];
+        if (editable && !this.activeDisplay && segment?.some((original, index) =>
+            index > 0 && original.fromLine === block.fromLine)) {
+            items.push({ label: '在此块前换页', icon: MENU_ICONS.split,
+                run: () => {
+                    if (this.deck && page === this.pages[this.pageIndex]) {
+                        this.applyStructureCommand(breakBeforePage(this.deck, page, block));
+                    }
+                } });
+        }
+        if (this.options.onRevealSource) items.push({
+            label: '定位到原文', icon: MENU_ICONS.source, run: () => this.options.onRevealSource?.(block.fromLine),
+        });
+        return items;
+    }
+
+    private designMenuItems(page: SlidePage): ContextMenuItem[] {
+        const slide = this.deck?.logical[page.logicalIndex];
+        const items: ContextMenuItem[] = [];
+        if (slide) items.push({
+            label: '页面版式', icon: TOOLBAR_ICONS.layout,
+            children: LAYOUT_ORDER.map(layout => ({
+                label: layout === 'auto' ? '自动' : LAYOUT_LABEL[layout],
+                checked: (slide.layoutOverride ?? 'auto') === layout,
+                // 版式会写入 Markdown，沿用工具栏的预览和确认步骤。
+                run: () => {
+                    this.toggleLayoutMenu(true);
+                    this.previewLayout(layout);
+                },
+            })),
+        });
+        const setting = (key: string, value: string) => {
+            settingsState.set(key, value);
+            this.options.onPersistSetting(key, value);
+            this.applySettings();
+        };
+        const header = this.settings.header === 'breadcrumb';
+        const patterns = [
+            ['auto', '逐章轮换'], ['mountains', '远山落日'], ['waves', '潮汐'],
+            ['orbits', '星轨'], ['none', '关闭图案'],
+        ];
+        items.push({
+            label: '主题与字号', icon: TOOLBAR_ICONS.theme, children: [
+                ...THEME_ORDER.map(theme => ({
+                    label: THEME_LABEL[theme], checked: theme === this.settings.theme,
+                    run: async () => { await this.flushEdit(); this.chooseTheme(theme); },
+                })),
+                MENU_DIVIDER,
+                ...(['editor', 'projection'] as const).map(type => ({
+                    label: type === 'editor' ? '跟随编辑器' : '投影大字号',
+                    checked: type === this.settings.typography,
+                    run: async () => { await this.flushEdit(); this.chooseTypography(type); },
+                })),
+            ],
+        }, {
+            label: '页眉与装饰', icon: TOOLBAR_ICONS.frame, children: [
+                { label: '标题面包屑', checked: header,
+                    run: () => setting('slidesRunningHeader', header ? 'none' : 'breadcrumb') },
+                MENU_DIVIDER,
+                ...FRAME_ORDER.map(frame => ({
+                    label: frame === 'none' ? '无边框' : FRAME_LABEL[frame],
+                    checked: frame === this.settings.frame, run: () => this.chooseFrame(frame),
+                })),
+                MENU_DIVIDER,
+                ...patterns.map(([pattern, label]) => ({
+                    label, checked: pattern === this.settings.endPattern,
+                    run: () => setting('slidesEndPattern', pattern),
+                })),
+            ],
+        });
+        return items;
+    }
+
+    private pageMenuItems(page: SlidePage): ContextMenuItem[] {
+        const items: ContextMenuItem[] = [
+            { label: '保存文稿', icon: MENU_ICONS.save, shortcut: 'Ctrl+S', run: () => this.save() },
+            { label: '复制本页 Markdown', icon: MENU_ICONS.copy, run: () => {
+                const heading = page.titleBlock ?? this.deck?.logical[page.logicalIndex]?.heading;
+                const source = [heading, ...page.blocks].map(block => {
+                    if (!block) return '';
+                    const active = this.currentRecord()?.entries.find(item => item.block === block && item.display.editing);
+                    return active?.display.view.state.doc.toString() ?? block.source;
+                }).filter(Boolean).join('\n\n');
+                void this.copyMarkdown(source || this.deckTitle());
+            } },
+            { label: '检查排版', icon: TOOLBAR_ICONS.check, run: () => this.jumpToNextIssue() },
+            { label: '重新排版', icon: TOOLBAR_ICONS.rebuild, run: async () => {
+                await this.flushEdit();
+                await this.rebuild(this.getCurrentLine0());
+            } },
+        ];
+        if (this.options.onRevealSource && firstSourceLine(page) !== null) {
+            items.push({ label: '定位本页原文', icon: MENU_ICONS.source, run: () => this.runSlideCommand('source') });
+        }
+        return items;
+    }
+
+    private async copyMarkdown(text: string): Promise<boolean> {
+        try {
+            await copyToClipboard(text).catch(() => navigator.clipboard.writeText(text));
+            this.setStatus('已复制');
+            return true;
+        } catch {
+            this.setStatus('无法访问剪贴板，请使用 Ctrl+C');
+            return false;
+        }
+    }
+
+    private async editClipboard(display: NodeDisplay, action: 'cut' | 'paste'): Promise<void> {
+        const { view } = display;
+        const { state } = view;
+        let text = '';
+        if (action === 'cut') {
+            const selection = state.selection.main;
+            if (selection.empty || !await this.copyMarkdown(state.sliceDoc(selection.from, selection.to))) return;
+        } else {
+            try {
+                text = await navigator.clipboard.readText();
+            } catch {
+                this.setStatus('请使用 Ctrl+V 粘贴');
+                return;
+            }
+            if (!text) return;
+        }
+        // 读剪贴板可能弹出授权窗口，期间移动过光标或切换过页面就放弃本次替换。
+        if (display.editing && !display.destroyed && view.state === state) {
+            view.dispatch(state.replaceSelection(text));
+        }
+    }
+
+    private async exportPdf(): Promise<void> {
+        await this.flushEdit();
+        this.options.onExportPdf?.(slidesAudienceText(this.fullText));
+    }
+
+    /** 删除以确认时看到的页面为准。重排或外部编辑导致页界变化时不复用旧行号。 */
+    private async confirmPageDeletion(original: SlidePage): Promise<void> {
+        const index = this.pageIndex;
+        const signature = this.pageSignature(original);
+        await this.flushEdit();
+        await this.waitForRebuild();
+        await this.ensureSlideMeasured(original.logicalIndex);
+        const deck = this.deck;
+        const page = this.pages[index];
+        const unchanged = () => this.active && !this.presenting && !this.rebuilding &&
+            this.pageIndex === index && this.pages[index] && this.pageSignature(this.pages[index]) === signature;
+        if (!deck || !page || !unchanged() || deck.fullText !== this.fullText) {
+            this.setStatus('页面已更新，请重新选择要删除的页');
+            return;
+        }
+        const before = this.fullText;
+        const result = deleteSlidePage(deck, this.pages, page);
+        if ('error' in result) {
+            this.setStatus(result.error);
+            return;
+        }
+
+        const siblings = this.pages.filter(other =>
+            other !== page && other.logicalIndex === page.logicalIndex);
+        const sharedHeading = siblings.length > 0 && deck.logical[page.logicalIndex]?.heading;
+        const deletesNotes = notesForPage(deck, page).length > 0 &&
+            !siblings.some(other => other.segmentIndex === page.segmentIndex);
+        const title = this.pageTitle(page);
+        const dialog = document.createElement('dialog');
+        dialog.className = 'slides-delete-dialog';
+        dialog.setAttribute('aria-labelledby', 'slides-delete-title');
+        dialog.innerHTML = `
+            <form method="dialog">
+                <h3 id="slides-delete-title">删除第 ${index + 1} 页？</h3>
+                <p class="slides-delete-preview"></p>
+                <p>将从原文删除本页内容${deletesNotes ? '和讲稿' : ''}${sharedHeading ? '，保留共用标题' : ''}。${this.options.onUndo ? '可按 Ctrl+Z 撤销。' : ''}</p>
+                <footer>
+                    <button value="cancel" autofocus>取消</button>
+                    <button value="delete">删除本页</button>
+                </footer>
+            </form>`;
+        dialog.querySelector('.slides-delete-preview')!.textContent =
+            [title, pageSnippet(page, 84)].filter(Boolean).join(' · ') || formatSourceRange(page);
+        dialog.addEventListener('keydown', event => event.stopPropagation());
+        dialog.addEventListener('close', () => {
+            dialog.remove();
+            if (dialog.returnValue !== 'delete') return;
+            if (!unchanged() || this.deck !== deck || this.fullText !== before) {
+                this.setStatus('页面已更新，未删除内容');
+                return;
+            }
+            this.applyStructureCommand(result);
+        }, { once: true });
+        this.host.appendChild(dialog);
+        dialog.showModal();
     }
 
     /** 收起舞台右键菜单（没打开时是空操作）。 */
@@ -2852,6 +3063,7 @@ export class SlidesApp {
      * mini-CM；没建过的页现场建一页，并在空闲帧里把前后 5 页补上。
      */
     private renderPage(): void {
+        this.closeStageMenu();
         // 只有分页结果真的变过才清理缓存 / 对齐页脚：翻页本身页码不变，
         // 以前每次翻页都遍历一遍所有缓存页，页数越多越亏。
         if (this.prunedPaginationVersion !== this.paginationVersion) {
@@ -3144,7 +3356,7 @@ export class SlidesApp {
                 wrap.dataset.fit = String(spec.fit);
             }
             this.attachEdit(wrap, display, spec.block);
-            record.entries.push({ wrap, display });
+            record.entries.push({ wrap, display, block: spec.block });
             spec.parent.appendChild(wrap);
             // 图片是逐块建出来的，页面骨架阶段还看不到 img：每填一块就
             // 补绑一次 load 回调，图片解码完才能重新量高度 / 挑宽度档位。
@@ -3604,13 +3816,6 @@ export class SlidesApp {
             rule.className = 'title-rule';
             header.appendChild(rule);
         }
-        // 续页标记放在上边距，与面包屑对齐。标题与首页始终拥有相同宽度。
-        if (page.continued && headerTitle) {
-            const badge = document.createElement('span');
-            badge.className = 'slide-cont-badge';
-            badge.textContent = '续';
-            stage.appendChild(badge);
-        }
         if (header.childNodes.length > 0) stage.appendChild(header);
 
         // 列表分栏：分页器已经按节点算好左右两列（page.columns）。
@@ -4029,59 +4234,63 @@ export class SlidesApp {
             ) {
                 return;
             }
-            // 光标位置必须在 enterEdit **之前**算：翻转后显示态 DOM 会被
-            // 替换，按坐标命中的节点就失效了。而且不能交给 CM 的
-            // posAtCoords —— 页面自适应用的是 CSS zoom，缩放后它会把
-            // 客户端坐标当成未缩放坐标换算，落点偏出固定 x/y 倍率
-            // （就是「点这里却选中那里」的那个 bug）。浏览器原生命中测试
-            // 跑在真实布局上，再把命中的 DOM 节点交给 posAtDOM 即可。
-            const enterStart = performance.now();
-            const span = beginSpan('slides.editEnter');
-            const caretPos = this.caretPosFromPoint(
-                display,
-                event.clientX,
-                event.clientY
-            );
-            // 代码 / mermaid 在渲染态是整体 widget，native 命中往往只给出
-            // 「块起点」；先按点击到的 .cm-line 记一个行首位置，进编辑后
-            // 用它把光标放到真正点到的那一行（围栏行不可见，不能用）。
-            const isCodeLike =
-                block.kind === 'code' || block.kind === 'mermaid';
-            const lineCaretPos = isCodeLike
-                ? this.caretLineFromPoint(display, event.clientX, event.clientY)
-                : null;
-            const codeBodyStart = isCodeLike ? block.source.indexOf('\n') : -1;
-            this.activeDisplay = display;
-            this.activeDisplayKind = this.editableKind(block);
-            display.enterEdit({
-                kind: this.editableKind(block),
-                onCommit: (text) => {
-                    if (this.activeDisplay === display) this.activeDisplay = null;
-                    // mini-CM 的 Esc / 失焦只负责回调，不会自己收回编辑态；
-                    // 不 exitEdit 的话 blur 监听还挂着，稍后销毁视图时会
-                    // 再提交一次（同内容，但白跑一轮 onEdit）。
-                    display.exitEdit();
-                    this.commitBlock(block, text);
-                },
-            });
-            let caretTarget = caretPos;
-            if (isCodeLike) {
-                // 第一条代码行的位置：块源码第一行是围栏，+1 即正文首行
-                const firstCodePos =
-                    codeBodyStart >= 0 ? codeBodyStart + 1 : 0;
-                const bodyTarget =
-                    caretTarget !== null && caretTarget > codeBodyStart
-                        ? caretTarget
-                        : lineCaretPos !== null && lineCaretPos > codeBodyStart
-                          ? lineCaretPos
-                          : null;
-                caretTarget = bodyTarget ?? firstCodePos;
-            }
-            if (caretTarget !== null) display.focusAtPos(caretTarget);
-            else display.focusAt(event.clientX, event.clientY);
-            endSpan(span);
-            this.stats.lastEditEnterMs = performance.now() - enterStart;
+            this.beginBlockEdit(display, block, event);
         });
+    }
+
+    private beginBlockEdit(display: NodeDisplay, block: SlideBlock, event: MouseEvent): void {
+        // 光标位置必须在 enterEdit **之前**算：翻转后显示态 DOM 会被
+        // 替换，按坐标命中的节点就失效了。而且不能交给 CM 的
+        // posAtCoords —— 页面自适应用的是 CSS zoom，缩放后它会把
+        // 客户端坐标当成未缩放坐标换算，落点偏出固定 x/y 倍率
+        // （就是「点这里却选中那里」的那个 bug）。浏览器原生命中测试
+        // 跑在真实布局上，再把命中的 DOM 节点交给 posAtDOM 即可。
+        const enterStart = performance.now();
+        const span = beginSpan('slides.editEnter');
+        const caretPos = this.caretPosFromPoint(
+            display,
+            event.clientX,
+            event.clientY
+        );
+        // 代码 / mermaid 在渲染态是整体 widget，native 命中往往只给出
+        // 「块起点」；先按点击到的 .cm-line 记一个行首位置，进编辑后
+        // 用它把光标放到真正点到的那一行（围栏行不可见，不能用）。
+        const isCodeLike =
+            block.kind === 'code' || block.kind === 'mermaid';
+        const lineCaretPos = isCodeLike
+            ? this.caretLineFromPoint(display, event.clientX, event.clientY)
+            : null;
+        const codeBodyStart = isCodeLike ? block.source.indexOf('\n') : -1;
+        this.activeDisplay = display;
+        this.activeDisplayKind = this.editableKind(block);
+        display.enterEdit({
+            kind: this.editableKind(block),
+            onCommit: (text) => {
+                if (this.activeDisplay === display) this.activeDisplay = null;
+                // mini-CM 的 Esc / 失焦只负责回调，不会自己收回编辑态；
+                // 不 exitEdit 的话 blur 监听还挂着，稍后销毁视图时会
+                // 再提交一次（同内容，但白跑一轮 onEdit）。
+                display.exitEdit();
+                this.commitBlock(block, text);
+            },
+        });
+        let caretTarget = caretPos;
+        if (isCodeLike) {
+            // 第一条代码行的位置：块源码第一行是围栏，+1 即正文首行
+            const firstCodePos =
+                codeBodyStart >= 0 ? codeBodyStart + 1 : 0;
+            const bodyTarget =
+                caretTarget !== null && caretTarget > codeBodyStart
+                    ? caretTarget
+                    : lineCaretPos !== null && lineCaretPos > codeBodyStart
+                      ? lineCaretPos
+                      : null;
+            caretTarget = bodyTarget ?? firstCodePos;
+        }
+        if (caretTarget !== null) display.focusAtPos(caretTarget);
+        else display.focusAt(event.clientX, event.clientY);
+        endSpan(span);
+        this.stats.lastEditEnterMs = performance.now() - enterStart;
     }
 
     /**
@@ -4562,11 +4771,7 @@ export class SlidesApp {
         else if (action === 'rehearsal') this.toggleRehearsal();
         else if (action === 'fullscreen') void this.toggleFullscreen(false);
         else if (action === 'fullscreen-start') void this.toggleFullscreen(true);
-        else if (action === 'export-pdf') {
-            void this.flushEdit().then(() => {
-                this.options.onExportPdf?.(slidesAudienceText(this.fullText));
-            });
-        }
+        else if (action === 'export-pdf') void this.exportPdf();
         else if (action === 'rebuild') {
             this.rebuilding = true;
             void this.rebuild(null);
@@ -5281,6 +5486,7 @@ export class SlidesApp {
     /** 切换放映样式：铺满、隐藏页脚外的界面、重新适配画布尺寸。 */
     private applyPresenting(on: boolean): void {
         if (this.presenting === on) return;
+        this.closeStageMenu();
         this.presenting = on;
         if (on) {
             this.blackout = false;
@@ -5406,13 +5612,6 @@ export class SlidesApp {
                 this.closeRehearsal();
             }
             return;
-        }
-        // 键盘操作（翻页 / 放映 / 撤销）期间旧菜单立刻失效。
-        // 菜单按钮自己收到的 Enter / Space 不算：那是要激活按钮，别把
-        // 按钮在 click 之前从 DOM 里摘掉。
-        const keyTarget = event.target as Element | null;
-        if (!keyTarget?.closest?.('.slides-context-menu')) {
-            this.closeStageMenu();
         }
 
         // Esc 的第一优先级是收下拉菜单，其次是退出放映

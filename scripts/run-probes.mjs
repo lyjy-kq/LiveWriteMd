@@ -175,6 +175,8 @@ const PROBES = [
             '8b. 最后一张（加号卡片）仍在视口内: PASS',
             '9. 卡片拖进画布 → 插入为节点（卡片删除）: PASS',
             '10. 节点拖到侧边 → 变成快速卡片: PASS',
+            '11. 快速卡片右键菜单: PASS',
+            '11b. Esc 关闭卡片菜单: PASS',
         ],
         forbid: ['FAIL'],
     },
@@ -255,6 +257,37 @@ const PROBES = [
             'A delete-row: edited=true rowGone=true',
             'B view: sessionKept=true rowGoneInView=true',
             'B delete-row: edited=true rowGone=true',
+        ],
+        forbid: ['FAIL'],
+    },
+    {
+        // 导图右键菜单改成共享紧凑菜单：头部 / 快捷图标 / 二级导出 /
+        // 展开全部 / 方向键与 Esc。
+        name: 'contextMenuProbe',
+        expect: [
+            '1. 菜单出现: PASS',
+            '1b. 普通节点无表格组: PASS',
+            '2. 方向键高亮=PASS Esc关闭=PASS',
+            '3a. 全部展开',
+            '3b. 动作后菜单自动关闭: PASS',
+            '4. 二级菜单导出生效: PASS',
+            '5. 点别处关闭: PASS',
+        ],
+        forbid: ['FAIL'],
+    },
+    {
+        // 正文右键菜单：头部行号、分组、表格组只在格子出现、格式 / 保存。
+        name: 'editorContextMenuProbe',
+        expect: [
+            '1. 正文菜单: PASS',
+            '2. 表格组未出现在普通行: PASS',
+            '3. 无选区剪切禁用: PASS',
+            '4. 方向键高亮=PASS Esc关闭=PASS',
+            '5a. 有选区剪切可用: PASS',
+            '5b. 加粗写回: PASS',
+            '6. 保存文稿回调: PASS',
+            '7. 表格组只在格子出现: PASS',
+            '8. 表格子菜单复用动作: PASS',
         ],
         forbid: ['FAIL'],
     },

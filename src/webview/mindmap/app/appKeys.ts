@@ -20,6 +20,10 @@ import { pasteTextIntoEditSession } from './appEditSession.js';
 /** 导图内快捷键：Ctrl+S、Ctrl+A 全选、Ctrl+C/X/V、Ctrl+Z/Y、Ctrl+F/H、Tab、Enter、F2、Delete。 */
 export function handleWindowKeyDown(app: MindMapApp, event: KeyboardEvent): void {
     if (!app.active) return;
+    // 右键菜单打开时按键归菜单：这里是 window 捕获阶段，最先收到事件，
+    // 不提前放行的话 Enter / Delete 会被当成「新建同级节点 / 删除节点」，
+    // 菜单自己的方向键 / Enter 处理永远轮不到。
+    if (app.contextMenuEl || app.quickCards?.menuOpen) return;
     const key = event.key.toLowerCase();
     const isModifierKey = event.key === 'Control' || event.key === 'Meta';
     // 按住 Ctrl 期间只要按了别的键（Ctrl+C / Ctrl+V / Ctrl+F …），

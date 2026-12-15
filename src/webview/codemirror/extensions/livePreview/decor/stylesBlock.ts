@@ -187,6 +187,9 @@ export const BLOCK_STYLES = {
             marginLeft: '-1px',
             border: '1px solid var(--livewritemd-table-border-color, rgba(128,128,128,0.28))',
             boxSizing: 'border-box',
+            // 横向分隔用行线，纵向不再铺满网格，三种视图共用这套表格默认样式。
+            borderInlineColor: 'transparent',
+            fontVariantNumeric: 'tabular-nums',
             // 内容比钉子列宽还长时在格子内部换行，不要撑破表格。
             //
             // overflow-wrap 必须是 break-word 而不是 anywhere：**anywhere 会影响
@@ -264,6 +267,7 @@ export const BLOCK_STYLES = {
         '.cm-md-table-header .cm-md-tcell': {
             fontWeight: '600',
             backgroundColor: 'var(--livewritemd-table-header-background, rgba(128,128,128,0.10))',
+            letterSpacing: '0.01em',
         },
         // 斑马纹（偶数数据行）：变量留空时 fallback transparent、无视觉变化
         '.cm-md-table-stripe .cm-md-tcell': {

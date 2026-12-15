@@ -443,94 +443,43 @@ const SLIDES_CSS = `
 .slides-deck-theme-popover [data-theme="ink"] { --swatch: #171d27; }
 .slides-deck-theme-popover [data-theme="indigo"] { --swatch: #b6c6ec; }
 
-/* 表格右键菜单（增删行列）：贴指针放的 body 级浮层。
-   菜单顶部固定有「切换模式」一级菜单；落在表格格子上时再多一组增删行列
-   （见 SlidesApp.onStageContextMenu）。z-index 要压过放映态的 1000。 */
-.slides-context-menu {
-    position: fixed;
-    z-index: 2000;
-    min-width: 160px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 6px;
-    border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
-    border-radius: 8px;
-    background: var(--vscode-menu-background, var(--vscode-editorWidget-background, #252526));
-    color: var(--vscode-menu-foreground, var(--vscode-foreground));
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.32);
-    font-family: var(--vscode-font-family, "Segoe UI", system-ui, sans-serif);
-    font-size: 12px;
+/* 删除前展示当前页预览，原生模态框负责焦点约束和 Esc 取消。 */
+.slides-delete-dialog {
+    width: min(400px, calc(100vw - 40px));
+    box-sizing: border-box;
+    border: 1px solid var(--vscode-widget-border, #8885);
+    border-radius: 14px;
+    padding: 22px;
+    background: var(--vscode-editorWidget-background, var(--vscode-editor-background, #23262e));
+    color: var(--vscode-editor-foreground, #ddd);
+    font: 13px/1.6 var(--vscode-font-family, system-ui, sans-serif);
+    box-shadow: 0 14px 48px #0004;
 }
-.slides-context-menu button {
-    width: 100%;
-    padding: 6px 10px;
-    border: none;
-    border-radius: 5px;
-    background: transparent;
-    color: inherit;
+.slides-delete-dialog::backdrop { background: #080d1866; }
+.slides-delete-dialog h3 { margin: 0; font-size: 16px; }
+.slides-delete-preview {
+    border-radius: 7px;
+    padding: 9px 12px;
+    background: color-mix(in srgb, currentColor 6%, transparent);
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+}
+.slides-delete-dialog footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+.slides-delete-dialog button {
     font: inherit;
-    text-align: left;
+    color: inherit;
+    background: color-mix(in srgb, currentColor 9%, transparent);
+    border: 0;
+    border-radius: 6px;
+    padding: 5px 16px;
     cursor: pointer;
 }
-.slides-context-menu button:hover {
-    background: var(--vscode-menu-selectionBackground, rgba(128, 128, 128, 0.18));
-    color: var(--vscode-menu-selectionForeground, var(--vscode-foreground));
-}
-/* 「切换模式」与下面表格项之间的分隔线 */
-.slides-context-menu .slides-context-sep {
-    height: 1px;
-    margin: 4px 2px;
-    background: var(--vscode-menu-separatorBackground, rgba(128, 128, 128, 0.25));
-}
-
-/* 放映态：画布铺满视口，工具栏仅在鼠标移到画面底部时出现。 */
-#slides.slides-presenting {
-    position: fixed;
-    inset: 0;
-    z-index: 1000;
-}
-#slides.slides-presenting .slides-toolbar {
-    position: absolute;
-    left: 50%;
-    bottom: 18px;
-    transform: translateX(-50%);
-    z-index: 3;
-    padding: 4px 14px;
-    border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.4));
-    border-radius: 999px;
-    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);
-    background: color-mix(in srgb, var(--vscode-editor-background) 90%, transparent);
-    opacity: 0;
-    transition: opacity 0.16s ease;
-}
-#slides.slides-presenting .slides-toolbar:hover,
-#slides.slides-presenting .slides-toolbar:focus-within {
-    opacity: 1;
-}
-#slides.slides-presenting .slides-layout,
-#slides.slides-presenting .slides-divider,
-#slides.slides-presenting .slides-spacer,
-#slides.slides-presenting .slides-status { display: none; }
-#slides.slides-presenting [data-action="overview"],
-#slides.slides-presenting [data-action="layout"],
-#slides.slides-presenting [data-action="check"],
-#slides.slides-presenting [data-action="theme"],
-#slides.slides-presenting [data-action="frame"],
-#slides.slides-presenting [data-action="typography"],
-#slides.slides-presenting [data-action="rehearsal"],
-#slides.slides-presenting [data-action="fullscreen-start"],
-#slides.slides-presenting [data-action="export-pdf"],
-#slides.slides-presenting [data-action="rebuild"] { display: none; }
-#slides.slides-presenting .slides-stage-wrap { padding: 0; }
-#slides.slides-presenting .slide-block:hover,
-#slides.slides-presenting .slide-block:focus-within { outline: none; }
-#slides.slides-presenting .slide-block { cursor: default; }
-/* 放映时工具栏贴在底部，主题菜单得向上展开，否则会掉出屏幕 */
-#slides.slides-presenting .slides-theme-popover {
-    top: auto;
-    bottom: calc(100% + 6px);
-}
+.slides-delete-dialog button[value="delete"] { background: #b6353d; color: white; }
+.slides-delete-dialog button:hover { filter: brightness(1.12); }
+.slides-delete-dialog button:focus-visible { outline: 2px solid var(--vscode-focusBorder, #699fe0); outline-offset: 2px; }
 
 .slides-empty {
     color: var(--vscode-descriptionForeground);
@@ -612,16 +561,7 @@ const SLIDES_CSS = `
     --livewritemd-heading-weight-1: 600;
     --livewritemd-heading-weight: 600;
     --livewritemd-bold-weight: 600;
-    --livewritemd-bold-color: color-mix(in srgb, var(--deck-accent) 82%, var(--deck-fg));
     --livewritemd-italic-color: var(--deck-link);
-    --livewritemd-bullet-color: var(--deck-accent);
-    --livewritemd-link-color: var(--deck-link);
-    --livewritemd-quote-border-color: var(--deck-accent);
-    --livewritemd-quote-text-color: color-mix(in srgb, var(--deck-fg) 84%, var(--deck-muted));
-    --livewritemd-table-border-color: var(--deck-border);
-    --livewritemd-table-header-background: color-mix(in srgb, var(--deck-accent) 9%, var(--deck-bg));
-    --livewritemd-table-stripe-background: color-mix(in srgb, var(--deck-fg) 3%, var(--deck-bg));
-    --livewritemd-table-selected-background: var(--deck-selection);
 }
 #slides .slide-block .cm-editor { font-family: ${FONT_STACK}; color: var(--deck-fg); }
 #slides.slides-projection-type :is(.slide-page, .slides-measure) {
@@ -629,7 +569,6 @@ const SLIDES_CSS = `
     --livewritemd-line-height-base: 1.5em;
 }
 #slides .slide-block .cm-md-heading {
-    color: var(--deck-fg);
     font-weight: 600;
     line-height: 1.32;
     letter-spacing: -0.015em;
@@ -639,22 +578,7 @@ const SLIDES_CSS = `
 #slides.slides-projection-type .slide-block .cm-md-heading { font-size: 1em; }
 #slides .slide-title-block .cm-content { line-height: 1.32em; }
 #slides .slide-title-block .cm-line { padding-inline: 0; }
-#slides .slide-block .cm-md-heading-prefix:not(.is-source) { color: var(--deck-accent); }
-#slides .slide-block .cm-md-heading .cm-md-bold { color: inherit; }
-#slides .slide-block :is(.cm-md-link, .cm-md-file-link) {
-    text-decoration-thickness: 1px;
-    text-decoration-color: color-mix(in srgb, currentColor 42%, transparent);
-    text-underline-offset: 0.17em;
-}
 #slides .slide-block .cm-md-indent { background-image: none !important; }
-#slides .slide-block .cm-md-tcell {
-    border-inline-color: transparent;
-    font-variant-numeric: tabular-nums;
-}
-#slides .slide-block .cm-md-table-header .cm-md-tcell {
-    color: var(--deck-fg);
-    border-top-color: color-mix(in srgb, var(--deck-accent) 48%, var(--deck-bg));
-}
 #slides.slides-presenting :is(.cm-md-preview-actions, .cm-md-codeblock-copy) {
     visibility: hidden !important;
 }
@@ -825,28 +749,6 @@ const SLIDES_CSS = `
 .slide-header { position: relative; flex: 0 0 auto; margin-bottom: 20px; }
 /* 字号以 slidesModel 的 titleFontSize 为准，这里只是 CSS 兜底 */
 .slide-title-block { --livewritemd-editor-font-size: 30px; }
-.slide-cont-badge {
-    position: absolute;
-    top: 22px;
-    right: 72px;
-    pointer-events: none;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 25px;
-    height: 20px;
-    padding: 0 7px;
-    background: color-mix(in srgb, var(--deck-accent) 9%, var(--deck-bg));
-    border-radius: 5px;
-    color: var(--deck-accent);
-    font-size: 13px;
-    font-weight: 500;
-    line-height: 1;
-    letter-spacing: 0.08em;
-}
-.frame-rule .slide-cont-badge { top: 30px; }
-.layout-image-split .slide-cont-badge { right: calc(50% + 56px); }
-.slide-page:has(.overflow-badge) .slide-cont-badge { display: none; }
 /* 短线与上下留白合计 34px，与分页器预留高度一致。 */
 .title-rule {
     width: 48px;

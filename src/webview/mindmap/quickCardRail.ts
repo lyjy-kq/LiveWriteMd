@@ -16,7 +16,7 @@
  * - 底色 / 描边取标题色板 h1~h6（--livewritemd-hN-color）轮换，
  *   和兄弟节点换色是同一个套路；
  * - 交互照抄节点：单击选中（.lwm-node-selected）、再点一下 / 双击进入编辑；
- * - 右键菜单就是节点那套 .lwm-context-menu。
+ * - 右键菜单与正文 / 导图 / 幻灯片共用编辑区的紧凑菜单组件。
  *
  * 收起状态贴画布右边界只露卡片**左**边缘 4px 的色条；hover / 选中 /
  * 编辑时整张卡片向左平移出来（transform，布局宽度恒定，mini-CM 不重新
@@ -73,6 +73,12 @@ import type { QuickCard } from './edit/staging.js';
 import { createNodeDisplay } from './miniCm.js';
 import type { NodeDisplay } from './miniCm.js';
 import { HEADING_TINT_FALLBACKS } from './engine/canvasConstants.js';
+import {
+    createContextMenu,
+    handleContextMenuKey,
+    MENU_ICONS,
+    type ContextMenuItem,
+} from '../editing/contextMenu.js';
 
 /** 快速卡片栏的宿主回调（不直接依赖 MindMapApp，避免循环引用）。 */
 export interface QuickCardRailOptions {
@@ -1621,7 +1627,7 @@ export class QuickCardRail {
         if (
             under &&
             under.closest(
-                '.lwm-minimap, .lwm-toolbar, .lwm-context-menu, .lwm-qcards'
+                '.lwm-minimap, .lwm-toolbar, .lwm-context-menu, .lwm-popmenu, .lwm-qcards'
             )
         ) {
             return;
@@ -1810,6 +1816,20 @@ export class QuickCardRail {
     };
 
     private readonly onDocKeyDown = (event: KeyboardEvent): void => {
+        // 菜单打开时方向键 / Enter / Esc 归菜单；其余按键照常走卡片 / 画布
+        if (this.menuEl) {
+            if (handleContextMenuKey(this.menuEl, event)) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+            }
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                this.closeMenu();
+                return;
+            }
+        }
         // 焦点在卡片栏里时（导图的 window 处理器看到 .lwm-qcards 就放行），
         // 剪贴板快捷键由这里补上；焦点在别处时走导图分流的 handleKey
         const targetEl = event.target instanceof Node ? event.target : null;
@@ -2100,52 +2120,74 @@ export class QuickCardRail {
         this.openMenu(event.clientX, event.clientY, index);
     };
 
-    /** 卡片菜单：固定 / 收起 / 删除。 */
+    /** 卡片菜单打开中（导图的全局快捷键据此让路）。 */
+    public get menuOpen(): boolean {
+        return this.menuEl !== null;
+    }
+
+    /** 卡片菜单：固定 / 收起 / 复制内容 / 删除。 */
     private openMenu(x: number, y: number, index: number): void {
         this.closeMenu();
-        const menu = document.createElement('div');
-        menu.className = 'lwm-context-menu lwm-qcards-menu';
         const pinned = this.pinned.has(index);
-        const items: Array<{ label: string; action: () => void }> = [
+        const items: ContextMenuItem[] = [
             {
                 // 固定：取消选中 / 鼠标移开也保持展开，方便对照着操作画布
                 label: pinned ? '取消固定' : '固定',
-                action: () => this.togglePin(index),
+                icon: MENU_ICONS.check,
+                checked: pinned,
+                run: () => this.togglePin(index),
             },
             {
                 // 收起 = 真要把它合起来：固定态先解除，否则点了不会有反应
                 label: '收起',
-                action: () => {
+                icon: MENU_ICONS.collapse,
+                run: () => {
                     if (this.pinned.has(index)) this.togglePin(index);
                     this.clearActive();
                 },
             },
-            { label: '删除', action: () => this.removeCard(index) },
+            {
+                label: '复制内容',
+                icon: MENU_ICONS.copy,
+                shortcut: 'Ctrl+C',
+                run: () => this.copyCardText(index),
+            },
+            {
+                label: '删除',
+                icon: MENU_ICONS.trash,
+                danger: true,
+                run: () => this.removeCard(index),
+            },
         ];
-        for (const item of items) {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.textContent = item.label;
-            button.addEventListener('click', (event) => {
-                event.stopPropagation();
-                this.closeMenu();
-                item.action();
+        this.menuEl = createContextMenu({
+            host: document.body,
+            x,
+            y,
+            pageLabel: `快速卡片 · #${index + 1}`,
+            quick: [],
+            items,
+            close: () => this.closeMenu(),
+        });
+    }
+
+    /** 复制一张卡片的内容：宿主有 relay 就走 relay，否则直接写浏览器剪贴板。 */
+    private copyCardText(index: number): void {
+        const text = this.cards[index]?.text ?? '';
+        if (!text.trim()) return;
+        if (this.options.copyText) {
+            void this.options.copyText(text).then((ok) => {
+                if (ok && !this.destroyed) this.showToast('卡片内容已复制');
             });
-            menu.appendChild(button);
+            return;
         }
-        document.body.appendChild(menu);
-        const rect = menu.getBoundingClientRect();
-        let left = x;
-        let top = y;
-        if (left + rect.width > window.innerWidth - 4) {
-            left = window.innerWidth - rect.width - 4;
-        }
-        if (top + rect.height > window.innerHeight - 4) {
-            top = window.innerHeight - rect.height - 4;
-        }
-        menu.style.left = `${Math.max(4, left)}px`;
-        menu.style.top = `${Math.max(4, top)}px`;
-        this.menuEl = menu;
+        void navigator.clipboard
+            .writeText(text)
+            .then(() => {
+                if (!this.destroyed) this.showToast('卡片内容已复制');
+            })
+            .catch(() => {
+                // 剪贴板被权限挡住：静默失败，用户可以改用拖动加号 / 选中文字复制
+            });
     }
 
     private closeMenu(): void {

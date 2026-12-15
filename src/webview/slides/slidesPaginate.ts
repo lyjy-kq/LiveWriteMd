@@ -8,7 +8,7 @@
  * 2. **渲染单位 = 连续的同级节点段**：一页里能连着的兄弟节点会合并成
  *    一个片段再交给 mini-CM，编辑体验和「整块渲染」一致。
  * 3. **双栏判定**：左右两列都必须从同一父节点下、同一层级的节点开始，
- *    且两列都能各自装下至少一个节点；不满足就退回单列。
+ *    且两列都能各自装下至少一个节点。自动分栏需比单列装下更多内容。
  * 4. **媒体同页**：媒体节点上下是段落 / 引用、它所属的列表项、或同父同层
  *    的列表兄弟时，拉进同一页；单独占页只是放不下时的兜底。
  * 5. **孤行保护**：标题不和正文拆开，父节点不和第一个子节点拆开。
@@ -767,25 +767,25 @@ function coLocateMedia(
 // 节点流 → 页面
 // =====================================================================
 
-/** 节点流 → 若干物理页（单列 / 双栏按可行性交替）。 */
+/** 节点流 → 若干物理页（逐页比较单列 / 双栏，取装得多的那个）。 */
 function packItemFlow(
     items: SlideItem[],
     measured: MeasureResult,
     bodyHeight: number,
-    allowColumns: boolean
+    columnMode: 'single' | 'auto' | 'prefer'
 ): PackedPage[] {
     const expanded = expandOversized(items, measured, bodyHeight);
     let rest = expanded.items;
     const pages: PackedPage[] = [];
 
     while (rest.length > 0) {
-        if (allowColumns) {
-            const columns = tryColumns(
-                rest,
-                measured.bodyColumn,
-                bodyHeight
-            );
-            if (columns) {
+        const single = packFirstPage(rest, expanded.heights, bodyHeight);
+        // 自动排版只在双栏能多放内容时采用，避免两段引言独占一页、挤走表格。
+        // 作者指定双栏时仍优先使用符合列高和层级约束的分栏方案。
+        const preferColumns = columnMode === 'prefer';
+        if (preferColumns || (columnMode === 'auto' && single.rest.length > 0)) {
+            const columns = tryColumns(rest, measured.bodyColumn, bodyHeight);
+            if (columns && (preferColumns || columns.rest.length < single.rest.length)) {
                 pages.push({
                     items: [...columns.left, ...columns.right],
                     columns: [columns.left, columns.right],
@@ -796,9 +796,9 @@ function packItemFlow(
                 continue;
             }
         }
-        const slice = packFirstPage(rest, expanded.heights, bodyHeight);
-        pages.push(slice.page);
-        rest = slice.rest;
+
+        pages.push(single.page);
+        rest = single.rest;
     }
 
     coLocateMedia(pages, expanded.heights, bodyHeight);
@@ -1120,22 +1120,16 @@ export function paginateDeck(
         for (let si = 0; si < slide.segments.length; si += 1) {
             const items = slide.itemSegments[si] ?? [];
             // 首页和续页都渲染同一套标题块、强调线与 header 下间距，
-            // 续页额外有一个「续」标记，但不改变标题高度。
+            // 续页复用标题和强调线，不额外占用正文高度。
             const headerHeight = titleBlock ? titleHeight + 34 : 0;
             const bodyHeight = Math.max(160, CONTENT_H - headerHeight);
 
-            // 作者用 <!-- layout: content --> 强制单列；
-            // <!-- layout: list-columns --> 强制尝试双栏。
-            const allowColumns =
-                slide.layoutOverride !== 'content' &&
-                (layout === 'content' || layout === 'list-columns');
-
-            const packed = packItemFlow(
-                items,
-                measured,
-                bodyHeight,
-                allowColumns
-            );
+            const columnMode = layout === 'list-columns'
+                ? 'prefer'
+                : layout === 'content' && slide.layoutOverride !== 'content'
+                  ? 'auto'
+                  : 'single';
+            const packed = packItemFlow(items, measured, bodyHeight, columnMode);
 
             for (let pi = 0; pi < packed.length; pi += 1) {
                 const chunk = packed[pi];
